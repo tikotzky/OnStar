@@ -6,6 +6,7 @@ CONF_DEVICE_ID = "device_id"
 CONF_MS_TOKENS = "ms_tokens"
 CONF_GM_TOKEN = "gm_token"
 CONF_VIN = "vin"
+CONF_BRAND = "brand"
 
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_RUN_MINUTES_PER_START = "run_minutes_per_start"

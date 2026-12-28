@@ -8,6 +8,7 @@ import json
 import re
 import time
 from unittest.mock import patch
+from urllib.parse import parse_qs, parse_qsl, urlparse
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
@@ -19,6 +20,7 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.onstar import api
 from custom_components.onstar.const import (
+    CONF_BRAND,
     CONF_DEVICE_ID,
     CONF_GM_TOKEN,
     CONF_MS_TOKENS,
@@ -110,18 +112,33 @@ async def test_browser_flow(hass: HomeAssistant, aioclient_mock) -> None:
     mock_gm(aioclient_mock)
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
     assert result["type"] is FlowResultType.MENU
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "browser"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "brand"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_BRAND: "cadillac"})
     assert result["type"] is FlowResultType.FORM
-    assert "custlogin.gm.com" in result["description_placeholders"]["auth_url"]
+    auth_url = result["description_placeholders"]["auth_url"]
+    assert "custlogin.gm.com" in auth_url
     with patch("custom_components.onstar.async_setup_entry", return_value=True):
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {"redirect_url": "msauth.com.gm.myChevrolet://auth?code=XYZ&state=s"}
+            result["flow_id"], {"redirect_url": "msauth.com.gm.myCadillac://auth/?code=XYZ&state=s"}
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "2023 Chevrolet Silverado"
     assert result["data"][CONF_VIN] == VIN
     sent = [c for c in aioclient_mock.mock_calls if str(c[1]) == api.TOKEN_URL][0][2]
     assert sent["grant_type"] == "authorization_code" and sent["code"] == "XYZ" and sent["code_verifier"]
+
+    # one coherent Cadillac identity from the sign-in link to the GM token
+    cadillac = api.PROFILES["cadillac"]
+    link = parse_qs(urlparse(auth_url).query)
+    assert link["client_id"] == [cadillac.client_id] and sent["client_id"] == cadillac.client_id
+    assert link["redirect_uri"] == ["msauth.com.gm.myCadillac://auth/"]
+    assert sent["redirect_uri"] == "msauth.com.gm.myCadillac://auth/"
+    assert link["bundleID"] == ["com.gm.myCadillac"]
+    assert link["evar25"] == ["mobile_mycadillac_cadillac_us_app_launcher_sign_in_or_create_account"]
+    exchange = [c for c in aioclient_mock.mock_calls if str(c[1]) == api.GM_TOKEN_URL][0]
+    assert exchange[3]["appVersion"] == "myOwner-cadillac-ios-8.24.0-0"
+    assert link["mobileDeviceId"] == [exchange[2]["device_id"]] == [result["data"][CONF_DEVICE_ID]]
+    assert result["data"][CONF_BRAND] == "cadillac"
 
 
 def _entry(hass) -> MockConfigEntry:
@@ -230,16 +247,20 @@ async def test_auth_failure_starts_reauth(hass, aioclient_mock) -> None:
 
 async def test_reauth_flow(hass, aioclient_mock) -> None:
     mock_gm(aioclient_mock)
-    entry = _entry(hass)
+    entry = _entry(hass)  # signed in before brands existed
+    hass.config_entries.async_update_entry(entry, title="2026 Cadillac Escalade IQ")
     result = await entry.start_reauth_flow(hass)
     assert result["step_id"] == "reauth_confirm"
-    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "browser"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": "brand"})
+    assert result["data_schema"]({}) == {CONF_BRAND: "cadillac"}  # suggested from the title
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {CONF_BRAND: "cadillac"})
     with patch("custom_components.onstar.async_setup_entry", return_value=True):
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {"redirect_url": "msauth.com.gm.myChevrolet://auth?code=NEW"}
+            result["flow_id"], {"redirect_url": "msauth.com.gm.myCadillac://auth/?code=NEW"}
         )
     assert result["type"] is FlowResultType.ABORT and result["reason"] == "reauth_successful"
     assert entry.data[CONF_DEVICE_ID] == "dev"
+    assert entry.data[CONF_BRAND] == "cadillac"
 
 
 async def test_v1_fallback(hass, aioclient_mock) -> None:
@@ -253,3 +274,66 @@ async def test_v1_fallback(hass, aioclient_mock) -> None:
     client = api.OnStarClient(async_get_clientsession(hass), auth, VIN)
     await client.lock()
     assert client._cmd_version == "v1"
+
+
+def _calls(aioclient_mock, part: str) -> list:
+    return [c for c in aioclient_mock.mock_calls if part in str(c[1])]
+
+
+async def _set_up(hass, **data) -> MockConfigEntry:
+    entry = _entry(hass)
+    if data:
+        hass.config_entries.async_update_entry(entry, data={**entry.data, **data})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def test_existing_sign_in_keeps_its_app_and_refresh_request(hass, aioclient_mock) -> None:
+    mock_gm(aioclient_mock)
+    await _set_up(hass)
+    refresh = _calls(aioclient_mock, api.TOKEN_URL)[0][2]
+    assert refresh == {
+        "grant_type": "refresh_token",
+        "client_id": api.PROFILES["chevrolet"].client_id,
+        "refresh_token": "R" * 200,
+    }
+
+
+async def test_new_sign_in_repeats_scope_on_every_refresh(hass, aioclient_mock) -> None:
+    mock_gm(aioclient_mock)
+    cadillac = api.PROFILES["cadillac"]
+    tokens = {**MS_TOKEN, "expires_at": 0, "app_scope": cadillac.scope}
+    entry = await _set_up(hass, **{CONF_BRAND: "cadillac", CONF_MS_TOKENS: tokens})
+    refresh = _calls(aioclient_mock, api.TOKEN_URL)[0][2]
+    assert refresh["client_id"] == cadillac.client_id and refresh["scope"] == cadillac.scope
+    assert entry.data[CONF_MS_TOKENS]["app_scope"] == cadillac.scope
+
+
+async def test_request_headers_match_the_app(hass, aioclient_mock) -> None:
+    mock_gm(aioclient_mock)
+    entry = await _set_up(hass, **{CONF_BRAND: "cadillac"})
+    await entry.runtime_data.client.lock()
+
+    location = _calls(aioclient_mock, "/digitaltwin/")[0][3]
+    assert set(location) == {
+        "Accept", "Accept-Language", "appVersion", "locale", "User-Agent", "Authorization"
+    }
+    assert location["User-Agent"].startswith("myCadillac/8209 ")
+
+    details = _calls(aioclient_mock, "/vehicle-details/")[0][3]
+    assert details["app"] == "myCadillac" and details["app-version"] == "8.24.0"
+    assert details["X-CLIENT-REGION"] == "NA" and details["channel"] == "MOBILE"
+
+    command = _calls(aioclient_mock, "/veh/cmd/v3/lock/")[0][3]
+    assert command["User-Agent"] == "myOwner App" and command["Push-Request"] == "allow"
+    assert command["Content-Type"] == "application/json; charset=utf-8"
+
+
+@pytest.mark.parametrize("value", ["2026-12-28T18:15:09Z", "2026-12-28T18:15:09", 1798481709, 1798481709000, "1798481709000"])
+def test_parse_time(value) -> None:
+    assert api._parse_time(value).isoformat() == "2026-12-28T18:15:09+00:00"
+
+
+def test_parse_time_rejects_junk() -> None:
+    assert api._parse_time(None) is None and api._parse_time("soon") is None

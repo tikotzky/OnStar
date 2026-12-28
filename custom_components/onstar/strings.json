@@ -5,7 +5,7 @@
         "title": "Connect OnStar",
         "description": "GM blocks automated logins, so you sign in once in your own browser, using whatever verification GM normally asks you for. After that, Home Assistant renews the session by itself.",
         "menu_options": {
-          "browser": "Sign in with my browser (recommended)",
+          "brand": "Sign in with my browser (recommended)",
           "tokens": "Paste a microsoft_tokens.json"
         }
       },
@@ -13,15 +13,15 @@
         "title": "OnStar sign-in expired",
         "description": "GM no longer accepts the saved session. Sign in again to keep the integration working.",
         "menu_options": {
-          "browser": "Sign in with my browser",
+          "brand": "Sign in with my browser",
           "tokens": "Paste a microsoft_tokens.json"
         }
       },
       "browser": {
         "title": "Sign in to GM",
-        "description": "1. On a computer, open Chrome, Edge or Firefox and open the developer tools (F12) on the **Network** tab (in Chrome or Edge, also open the **Console**).\n2. In that tab, open [this GM sign-in link]({auth_url}) and sign in with your email, password and authenticator code.\n3. At the end the page tries to open `msauth.com.gm.myChevrolet://auth?code=...` and seems to stop. Find that address in the Console (\"Failed to launch...\") or in the last Network request (its **Location** header), copy the whole address and paste it below.\n\nThe code expires in a few minutes and works once. If it fails, this page gives you a fresh link.",
+        "description": "1. On a computer, open Chrome, Edge or Firefox and open the developer tools (F12) on the **Network** tab (in Chrome or Edge, also open the **Console**).\n2. In that tab, open [this GM sign-in link]({auth_url}) and sign in with your email, password and authenticator code.\n3. At the end the page tries to open `{redirect}` and seems to stop. Find that address in the Console (\"Failed to launch...\") or in the last Network request (its **Location** header), copy the whole address and paste it below.\n\nThe code expires in a few minutes and works once. If it fails, this page gives you a fresh link.",
         "data": {
-          "redirect_url": "Redirect address (msauth.com.gm.myChevrolet://auth?code=...)"
+          "redirect_url": "Redirect address (msauth.com.gm...://auth/?code=...)"
         }
       },
       "tokens": {
@@ -35,6 +35,13 @@
         "title": "Choose a vehicle",
         "data": {
           "vin": "Vehicle"
+        }
+      },
+      "brand": {
+        "title": "Which app do you use?",
+        "description": "Pick the GM app that matches your vehicle.",
+        "data": {
+          "brand": "Brand"
         }
       }
     },
@@ -139,6 +146,16 @@
           "name": "Vehicle",
           "description": "Needed only if you have more than one OnStar vehicle."
         }
+      }
+    }
+  },
+  "selector": {
+    "brand": {
+      "options": {
+        "buick": "Buick",
+        "cadillac": "Cadillac",
+        "chevrolet": "Chevrolet",
+        "gmc": "GMC"
       }
     }
   }

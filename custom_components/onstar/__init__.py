@@ -13,10 +13,11 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady,
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import OnStarAuth, OnStarAuthError, OnStarClient, OnStarError
+from .api import DEFAULT_BRAND, PROFILES, OnStarAuth, OnStarAuthError, OnStarClient, OnStarError
 from .const import (
     ATTR_CONFIG_ENTRY_ID,
     ATTR_MINUTES,
+    CONF_BRAND,
     CONF_DEVICE_ID,
     CONF_GM_TOKEN,
     CONF_MS_TOKENS,
@@ -25,7 +26,12 @@ from .const import (
     SERVICE_CANCEL_REMOTE_START,
     SERVICE_REMOTE_START,
 )
-from .coordinator import OnStarConfigEntry, OnStarCoordinator, OnStarRuntimeData, RemoteStartManager
+from .coordinator import (
+    OnStarConfigEntry,
+    OnStarCoordinator,
+    OnStarRuntimeData,
+    RemoteStartManager,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -113,6 +119,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OnStarConfigEntry) -> bo
         dict(entry.data[CONF_MS_TOKENS]),
         entry.data.get(CONF_GM_TOKEN),
         on_tokens_updated=_save,
+        profile=PROFILES[entry.data.get(CONF_BRAND, DEFAULT_BRAND)],
     )
     client = OnStarClient(session, auth, entry.data[CONF_VIN])
 

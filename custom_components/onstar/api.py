@@ -18,6 +18,8 @@ import logging
 import secrets
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -25,32 +27,86 @@ import aiohttp
 
 _LOGGER = logging.getLogger(__name__)
 
+# Everything the official app sends is taken from myCadillac 8.24.0 for iOS.
+# --- App identity ----------------------------------------------------------
+APP_VERSION = "8.24.0"
+APP_BUILD = "8209"
+B2C_TENANT = "https://gmb2cprod.onmicrosoft.com"
+
+
+@dataclass(frozen=True)
+class AppProfile:
+    """One of GM's brand apps for iOS. Tokens only work with the app that got them."""
+
+    brand: str
+    app_name: str
+    client_id: str
+
+    @property
+    def bundle_id(self) -> str:
+        return f"com.gm.{self.app_name}"
+
+    @property
+    def redirect_uri(self) -> str:
+        return f"msauth.{self.bundle_id}://auth/"
+
+    @property
+    def scope(self) -> str:
+        return f"openid offline_access {B2C_TENANT}/{self.client_id}/Test.read"
+
+    @property
+    def version_header(self) -> str:
+        return f"myOwner-{self.brand}-ios-{APP_VERSION}-0"
+
+    @property
+    def native_user_agent(self) -> str:
+        """What iOS sends when the app doesn't set a User-Agent itself."""
+        return f"{self.app_name}/{APP_BUILD} CFNetwork/3860.100.1 Darwin/25.0.0"
+
+    @property
+    def common_headers(self) -> dict[str, str]:
+        return {
+            "Accept": "application/json",
+            "Accept-Language": LOCALE,
+            "appVersion": self.version_header,
+            "locale": LOCALE,
+            "User-Agent": self.native_user_agent,
+        }
+
+
+LOCALE = "en-US"
+PROFILES = {
+    profile.brand: profile
+    for profile in (
+        AppProfile("buick", "myBuick", "eb39bf54-fdfe-46cb-8d6c-06dd8049b0a0"),
+        AppProfile("cadillac", "myCadillac", "0276b681-5bc4-4b28-8aa8-cca5ddac99d8"),
+        AppProfile("chevrolet", "myChevrolet", "3ff30506-d242-4bed-835b-422bf992622e"),
+        AppProfile("gmc", "myGMC", "ce3bc224-cb92-4a2e-a8eb-62c39ee5e405"),
+    )
+}
+# Sign-ins made before profiles existed, and pasted tokens, belong to this app.
+DEFAULT_BRAND = "chevrolet"
+
 # --- Microsoft B2C (GM customer login) ------------------------------------
-CLIENT_ID = "3ff30506-d242-4bed-835b-422bf992622e"
-REDIRECT_URI = "msauth.com.gm.myChevrolet://auth"
 B2C_BASE = (
     "https://custlogin.gm.com/gmb2cprod.onmicrosoft.com/"
-    "b2c_1a_seamless_mobile_signuporsignin/v2.0"
+    "b2c_1a_seamless_mobile_signuporsignin/oauth2/v2.0"
 )
-AUTHORIZE_URL = f"{B2C_BASE.replace('/v2.0', '/oauth2/v2.0')}/authorize"
-TOKEN_URL = f"{B2C_BASE.replace('/v2.0', '/oauth2/v2.0')}/token"
-SCOPE = (
-    f"https://gmb2cprod.onmicrosoft.com/{CLIENT_ID}/Test.Read "
-    "openid profile offline_access"
-)
-BROWSER_UA = (
-    "Mozilla/5.0 (iPhone; CPU iPhone OS 15_8_3 like Mac OS X) "
-    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.6.6 Mobile/15E148 "
-    "Safari/604.1"
-)
+AUTHORIZE_URL = f"{B2C_BASE}/authorize"
+TOKEN_URL = f"{B2C_BASE}/token"
 
 # --- GM API ----------------------------------------------------------------
 SERVICE_URL = "https://na-mobile-api.gm.com"
 GM_TOKEN_URL = f"{SERVICE_URL}/sec/authz/v3/oauth/token"
 GM_SCOPE = "onstar gmoc user_trailer user msso priv"
-APP_VERSION = "8.23.0"
-APP_VERSION_HEADER = "myOwner-chevrolet-android-8.23.0-0"
-API_UA = "myOwner App"
+COMMAND_HEADERS = {
+    "Content-Type": "application/json; charset=utf-8",
+    "User-Agent": "myOwner App",
+    "Push-Request": "allow",
+}
+
+LIVE_SOURCE = "hsvt"  # telemetry the car streams while it is being driven
+LIVE_MAX_AGE = 60  # seconds
 
 TOKEN_SKEW = 5 * 60  # refresh tokens this many seconds before they expire
 REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=45)
@@ -75,6 +131,16 @@ class OnStarApiError(OnStarError):
 
 class OnStarRateLimited(OnStarApiError):
     """GM returned HTTP 429."""
+
+    def __init__(
+        self,
+        message: str,
+        status: int | None = None,
+        data: Any = None,
+        retry_after: float | None = None,
+    ):
+        super().__init__(message, status, data)
+        self.retry_after = retry_after
 
 
 class OnStarCommandFailed(OnStarApiError):
@@ -103,22 +169,30 @@ def make_pkce() -> tuple[str, str]:
     return verifier, challenge
 
 
-def build_authorize_url(code_challenge: str, state: str) -> str:
+def build_authorize_url(
+    profile: AppProfile, code_challenge: str, state: str, device_id: str
+) -> str:
     """URL the user opens in their own browser to sign in."""
     params = {
-        "client_id": CLIENT_ID,
+        "client_id": profile.client_id,
         "response_type": "code",
-        "redirect_uri": REDIRECT_URI,
-        "scope": SCOPE,
+        "redirect_uri": profile.redirect_uri,
+        "scope": profile.scope,
         "code_challenge": code_challenge,
         "code_challenge_method": "S256",
         "state": state,
-        "bundleID": "com.gm.myChevrolet",
-        "mode": "dark",
-        "evar25": "mobile_mychevrolet_chevrolet_us_app_launcher_sign_in_or_create_account",
+        "brand": profile.brand,
+        "ui_locales": LOCALE,
         "channel": "lightreg",
-        "ui_locales": "en-US",
-        "brand": "chevrolet",
+        "mode": "dark",
+        "mobileDeviceId": device_id,
+        "response-type": "code",
+        "evar25": (
+            f"mobile_{profile.app_name.lower()}_{profile.brand}_us"
+            "_app_launcher_sign_in_or_create_account"
+        ),
+        "bundleID": profile.bundle_id,
+        "prompt": "login",
     }
     return f"{AUTHORIZE_URL}?{urlencode(params)}"
 
@@ -178,8 +252,10 @@ class OnStarAuth:
         gm_token: dict[str, Any] | None = None,
         on_tokens_updated: Callable[[dict[str, Any], dict[str, Any] | None], Awaitable[None] | None]
         | None = None,
+        profile: AppProfile = PROFILES[DEFAULT_BRAND],
     ) -> None:
         self._session = session
+        self.profile = profile
         self.device_id = device_id
         self.ms_tokens = ms_tokens
         self.gm_token = gm_token
@@ -189,24 +265,27 @@ class OnStarAuth:
     # PKCE code -> MS tokens (used by the config flow)
     @classmethod
     async def exchange_code(
-        cls, session: aiohttp.ClientSession, code: str, verifier: str
+        cls, session: aiohttp.ClientSession, profile: AppProfile, code: str, verifier: str
     ) -> dict[str, Any]:
         data = {
             "grant_type": "authorization_code",
-            "client_id": CLIENT_ID,
+            "client_id": profile.client_id,
             "code": code,
-            "redirect_uri": REDIRECT_URI,
+            "redirect_uri": profile.redirect_uri,
             "code_verifier": verifier,
-            "scope": SCOPE,
+            "scope": profile.scope,
         }
-        return _normalise_ms_tokens(await cls._post_b2c(session, data))
+        body = await cls._post_b2c(session, profile, data)
+        return {**_normalise_ms_tokens(body), "app_scope": profile.scope}
 
     @staticmethod
-    async def _post_b2c(session: aiohttp.ClientSession, data: dict[str, str]) -> dict[str, Any]:
+    async def _post_b2c(
+        session: aiohttp.ClientSession, profile: AppProfile, data: dict[str, str]
+    ) -> dict[str, Any]:
         async with session.post(
             TOKEN_URL,
             data=data,
-            headers={"Accept": "application/json", "User-Agent": BROWSER_UA},
+            headers={"Accept": "application/json", "User-Agent": profile.native_user_agent},
             timeout=REQUEST_TIMEOUT,
         ) as resp:
             try:
@@ -225,9 +304,18 @@ class OnStarAuth:
         if not refresh:
             raise OnStarAuthError("Microsoft access token expired and there is no refresh token")
         _LOGGER.debug("Refreshing Microsoft B2C access token")
+        # The app repeats its scope here. Older sign-ins asked for a different one,
+        # so leave it out for them rather than risk GM rejecting the refresh.
+        app_scope = self.ms_tokens.get("app_scope")
         body = await self._post_b2c(
             self._session,
-            {"grant_type": "refresh_token", "client_id": CLIENT_ID, "refresh_token": refresh},
+            self.profile,
+            {
+                "grant_type": "refresh_token",
+                "client_id": self.profile.client_id,
+                "refresh_token": refresh,
+                **({"scope": app_scope} if app_scope else {}),
+            },
         )
         new = _normalise_ms_tokens(body)
         new.setdefault("refresh_token", refresh)
@@ -235,6 +323,8 @@ class OnStarAuth:
             new["refresh_obtained_at"] = int(time.time())
         else:
             new["refresh_obtained_at"] = self.ms_tokens.get("refresh_obtained_at", int(time.time()))
+        if app_scope:
+            new["app_scope"] = app_scope
         self.ms_tokens = new
 
     async def _exchange_gm(self) -> None:
@@ -248,7 +338,7 @@ class OnStarAuth:
                 "scope": GM_SCOPE,
                 "device_id": self.device_id,
             },
-            headers={"Accept": "application/json", "User-Agent": API_UA},
+            headers=self.profile.common_headers,
             timeout=REQUEST_TIMEOUT,
         ) as resp:
             try:
@@ -336,7 +426,7 @@ class OnStarClient:
         session: aiohttp.ClientSession,
         auth: OnStarAuth,
         vin: str,
-        poll_interval: float = 6,
+        poll_interval: float = 5,
         poll_timeout: float = 90,
     ) -> None:
         self._session = session
@@ -345,6 +435,7 @@ class OnStarClient:
         self.poll_interval = poll_interval
         self.poll_timeout = poll_timeout
         self._cmd_version: str | None = None  # "v3" or "v1", learned per session
+        self._last_fix: LocationFix | None = None
 
     async def _request(
         self,
@@ -356,13 +447,7 @@ class OnStarClient:
     ) -> Any:
         token = await self.auth.async_get_access_token()
         headers = {
-            "Accept": "application/json",
-            "Accept-Language": "en-US",
-            "appversion": APP_VERSION_HEADER,
-            "locale": "en-US",
-            "Content-Type": "application/json; charset=UTF-8",
-            "User-Agent": API_UA,
-            "push-request": "allow",
+            **self.auth.profile.common_headers,
             "Authorization": f"Bearer {token}",
             **(extra_headers or {}),
         }
@@ -389,7 +474,10 @@ class OnStarClient:
             raise OnStarAuthError("GM API rejected the token")
         if status == 429:
             raise OnStarRateLimited(
-                f"GM rate limit hit (retry after {retry_after or '?'}s)", status, data
+                f"GM rate limit hit (retry after {retry_after or '?'}s)",
+                status,
+                data,
+                float(retry_after) if retry_after and retry_after.isdecimal() else None,
             )
         if status >= 400:
             raise OnStarApiError(f"GM API error {status} for {url.split('?')[0]}", status, data)
@@ -413,9 +501,13 @@ class OnStarClient:
         )
         return data if isinstance(data, dict) else {}
 
-    @staticmethod
-    def _garage_headers() -> dict[str, str]:
-        return {"channel": "MOBILE", "app": "myChevrolet", "app-version": APP_VERSION}
+    def _garage_headers(self) -> dict[str, str]:
+        return {
+            "X-CLIENT-REGION": "NA",
+            "channel": "MOBILE",
+            "app": self.auth.profile.app_name,
+            "app-version": APP_VERSION,
+        }
 
     async def diagnostics(self) -> dict[str, Any]:
         data = await self._request(
@@ -425,14 +517,34 @@ class OnStarClient:
 
     async def location(self, refresh: bool = False) -> dict[str, Any]:
         """Digital-twin telemetry. refresh=True asks the car for a fresh fix."""
-        base = f"{SERVICE_URL}/veh/datadelivery/digitaltwin/v1/vehicles/{self.vin}"
-        data = await self._request("GET", f"{base}?sms={'true' if refresh else 'false'}&region=na")
+        data = await self._read_location(refresh)
         if refresh:
             deadline = time.monotonic() + self.poll_timeout
             while _pending(data) == "PENDING" and time.monotonic() < deadline:
                 await asyncio.sleep(self.poll_interval)
-                data = await self._request("GET", f"{base}?sms=false&region=na")
-        return data if isinstance(data, dict) else {}
+                data = await self._read_location(False)
+        return data
+
+    async def _read_location(self, ask_car: bool) -> dict[str, Any]:
+        """One read, telling GM which fix we already have, like the app does."""
+        last = self._last_fix
+        context = {
+            "sms": "true" if ask_car else "false",
+            "region": "na",
+            "inContext": "true",
+            "live": "1" if last and last.is_live() else "0",
+            "prevSrc": last and last.source,
+            "prevUTime": last and last.occurred_at and int(last.occurred_at.timestamp()),
+            "prevUpdateId": last and last.update_id,
+        }
+        query = urlencode({key: value for key, value in context.items() if value is not None})
+        data = await self._request(
+            "GET", f"{SERVICE_URL}/veh/datadelivery/digitaltwin/v1/vehicles/{self.vin}?{query}"
+        )
+        if not isinstance(data, dict):
+            return {}
+        self._last_fix = LocationFix.from_response(data)
+        return data
 
     # ---- commands --------------------------------------------------------
     async def command(self, name: str, v3_body: Any = None, v1_body: Any = None) -> dict[str, Any]:
@@ -456,7 +568,7 @@ class OnStarClient:
             return result
 
     async def _run(self, url: str, body: Any) -> dict[str, Any]:
-        data = await self._request("POST", url, body)
+        data = await self._request("POST", url, body, COMMAND_HEADERS)
         deadline = time.monotonic() + self.poll_timeout
         while True:
             status, poll_url, ctype = _command_status(data)
@@ -469,7 +581,7 @@ class OnStarClient:
             if time.monotonic() > deadline:
                 raise OnStarCommandFailed("Timed out waiting for the vehicle", None, data)
             await asyncio.sleep(self.poll_interval)
-            data = await self._request("GET", poll_url)
+            data = await self._request("GET", poll_url, extra_headers=COMMAND_HEADERS)
 
     async def start(self) -> dict[str, Any]:
         return await self.command("start")
@@ -501,6 +613,45 @@ class OnStarClient:
 
     async def cancel_alert(self) -> dict[str, Any]:
         return await self.command("cancelAlert")
+
+
+def _parse_time(value: Any) -> datetime | None:
+    """GM timestamps: ISO 8601 text, or epoch seconds or milliseconds."""
+    if isinstance(value, str) and not value.isdecimal():
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    try:
+        seconds = float(value)
+        return datetime.fromtimestamp(seconds / 1000 if seconds > 1e11 else seconds, UTC)
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+@dataclass(frozen=True)
+class LocationFix:
+    """When and how the car last reported its position."""
+
+    source: str | None
+    occurred_at: datetime | None
+    update_id: str | None
+
+    @classmethod
+    def from_response(cls, data: dict[str, Any]) -> LocationFix:
+        telemetry = data.get("telemetry") or {}
+        return cls(
+            telemetry.get("lastUpdateSrc"),
+            _parse_time(telemetry.get("occurredTs")),
+            telemetry.get("lastUpdateId"),
+        )
+
+    def is_live(self) -> bool:
+        """True while the car is streaming its position (same rule as the app)."""
+        if self.occurred_at is None or (self.source or "").lower() != LIVE_SOURCE:
+            return False
+        return (datetime.now(UTC) - self.occurred_at).total_seconds() < LIVE_MAX_AGE
 
 
 def _pending(data: Any) -> str | None:

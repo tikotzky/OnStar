@@ -31,6 +31,8 @@ from homeassistant.helpers.selector import (
 )
 
 from .api import (
+    DEFAULT_BRAND,
+    PROFILES,
     OnStarApiError,
     OnStarAuth,
     OnStarAuthError,
@@ -43,6 +45,7 @@ from .api import (
 )
 from .const import (
     CONF_ALLOW_EXTENSION,
+    CONF_BRAND,
     CONF_DEVICE_ID,
     CONF_GM_TOKEN,
     CONF_MS_TOKENS,
@@ -67,38 +70,67 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
         self._auth_url: str | None = None
         self._auth: OnStarAuth | None = None
         self._vehicles: dict[str, str] = {}
+        self._profile = PROFILES[DEFAULT_BRAND]
+        self._device_id = str(uuid.uuid4())
 
     # ---- entry points ----------------------------------------------------
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="user", menu_options=["browser", "tokens"])
+        return self.async_show_menu(step_id="user", menu_options=["brand", "tokens"])
 
     async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        self._device_id = entry_data[CONF_DEVICE_ID]
         return await self.async_step_reauth_confirm()
 
     async def async_step_reauth_confirm(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="reauth_confirm", menu_options=["browser", "tokens"])
+        return self.async_show_menu(step_id="reauth_confirm", menu_options=["brand", "tokens"])
+
+    # ---- which of GM's apps to sign in as --------------------------------
+    async def async_step_brand(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if user_input is not None:
+            self._profile = PROFILES[user_input[CONF_BRAND]]
+            return await self.async_step_browser()
+        suggested = DEFAULT_BRAND
+        if self.source == SOURCE_REAUTH:
+            title = self._get_reauth_entry().title.lower()
+            suggested = next((brand for brand in PROFILES if brand in title), DEFAULT_BRAND)
+        return self.async_show_form(
+            step_id="brand",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_BRAND, default=suggested): SelectSelector(
+                        SelectSelectorConfig(options=list(PROFILES), translation_key="brand")
+                    )
+                }
+            ),
+        )
 
     # ---- sign in through the user's own browser (PKCE) ------------------
+    def _new_sign_in_link(self) -> None:
+        self._verifier, challenge = make_pkce()
+        self._auth_url = build_authorize_url(
+            self._profile, challenge, secrets.token_urlsafe(16), self._device_id
+        )
+
     async def async_step_browser(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if self._verifier is None:
-            self._verifier, challenge = make_pkce()
-            self._auth_url = build_authorize_url(challenge, secrets.token_urlsafe(16))
+            self._new_sign_in_link()
 
         if user_input is not None:
             session = async_get_clientsession(self.hass)
             try:
                 code = parse_redirect(user_input["redirect_url"])
-                ms_tokens = await OnStarAuth.exchange_code(session, code, self._verifier)
+                ms_tokens = await OnStarAuth.exchange_code(
+                    session, self._profile, code, self._verifier
+                )
                 return await self._async_from_ms_tokens(ms_tokens)
             except OnStarAuthError as err:
                 _LOGGER.warning("OnStar sign-in failed: %s", err)
                 errors["base"] = "invalid_code"
                 # A code can only be used once; start over with a fresh link.
-                self._verifier, challenge = make_pkce()
-                self._auth_url = build_authorize_url(challenge, secrets.token_urlsafe(16))
+                self._new_sign_in_link()
             except _NoVehicles:
                 errors["base"] = "no_vehicles"
             except _WrongVehicle:
@@ -112,7 +144,10 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {vol.Required("redirect_url"): TextSelector(TextSelectorConfig(multiline=True))}
             ),
-            description_placeholders={"auth_url": self._auth_url or ""},
+            description_placeholders={
+                "auth_url": self._auth_url or "",
+                "redirect": f"{self._profile.redirect_uri}?code=...",
+            },
             errors=errors,
         )
 
@@ -145,11 +180,7 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
     # ---- shared ----------------------------------------------------------
     async def _async_from_ms_tokens(self, ms_tokens: dict[str, Any]) -> ConfigFlowResult:
         session = async_get_clientsession(self.hass)
-        if self.source == SOURCE_REAUTH:
-            device_id = self._get_reauth_entry().data[CONF_DEVICE_ID]
-        else:
-            device_id = str(uuid.uuid4())
-        auth = OnStarAuth(session, device_id, ms_tokens)
+        auth = OnStarAuth(session, self._device_id, ms_tokens, profile=self._profile)
         try:
             await auth.async_get_access_token()
         except OnStarApiError as err:
@@ -167,7 +198,12 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
                 raise _WrongVehicle
             return self.async_update_reload_and_abort(
                 entry,
-                data={**entry.data, CONF_MS_TOKENS: auth.ms_tokens, CONF_GM_TOKEN: auth.gm_token},
+                data={
+                    **entry.data,
+                    CONF_BRAND: self._profile.brand,
+                    CONF_MS_TOKENS: auth.ms_tokens,
+                    CONF_GM_TOKEN: auth.gm_token,
+                },
             )
 
         names: dict[str, str] = {vin: f"OnStar {vin[-6:]}" for vin in vins}
@@ -212,6 +248,7 @@ class OnStarConfigFlow(ConfigFlow, domain=DOMAIN):
             title=self._vehicles.get(vin, f"OnStar {vin[-6:]}"),
             data={
                 CONF_VIN: vin,
+                CONF_BRAND: self._auth.profile.brand,
                 CONF_DEVICE_ID: self._auth.device_id,
                 CONF_MS_TOKENS: self._auth.ms_tokens,
                 CONF_GM_TOKEN: self._auth.gm_token,

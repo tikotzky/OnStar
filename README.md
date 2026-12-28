@@ -19,8 +19,8 @@ GM blocks scripted logins, so you sign in once yourself in a desktop browser:
 1. Choose **Sign in with my browser**.
 2. Open your browser's developer tools (F12). In Chrome or Edge, have the **Console** visible. In Firefox, use the **Network** tab.
 3. Click the GM link shown in Home Assistant and sign in normally, including GM's verification code.
-4. The last page tries to open `msauth.com.gm.myChevrolet://auth?code=…` and seems to do nothing. Copy that full address:
-   - **Chrome or Edge:** from the Console line *"Failed to launch 'msauth.com.gm.myChevrolet://auth?code=…'"*
+4. The last page tries to open `msauth.com.gm.myCadillac://auth/?code=…` and seems to do nothing. Copy that full address:
+   - **Chrome or Edge:** from the Console line *"Failed to launch 'msauth.com.gm.myCadillac://auth/?code=…'"*
    - **Firefox:** from the last request in the Network tab (the **Location** response header)
 5. Paste it into Home Assistant within a couple of minutes, since codes expire quickly and work only once.
 
