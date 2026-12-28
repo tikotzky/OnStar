@@ -378,7 +378,7 @@ async def test_location_follows_the_car(hass, aioclient_mock, freezer) -> None:
     # parked: slow down
     _replace_location(aioclient_mock, json=_location_response("HSVT", age=600))
     await coordinator.async_refresh()
-    assert coordinator.update_interval == timedelta(seconds=120)
+    assert coordinator.update_interval == timedelta(seconds=60)
     tracker = next(s for s in hass.states.async_all("device_tracker"))
     assert tracker.attributes["live"] is False and tracker.attributes["source"] == "HSVT"
     assert tracker.attributes["updated"]

@@ -19,7 +19,7 @@ DEFAULT_SCAN_INTERVAL = 30  # minutes; GM rate-limits aggressively
 MIN_SCAN_INTERVAL = 10
 # Seconds between reads of GM's cached location. These don't contact the car.
 DEFAULT_LIVE_INTERVAL = 15  # while it is driving; the app itself uses 3-5
-DEFAULT_PARKED_INTERVAL = 120
+DEFAULT_PARKED_INTERVAL = 60
 MIN_LOCATION_INTERVAL = 5
 MAX_LOCATION_BACKOFF = 30 * 60
 MAX_LOCATION_FAILURES = 5
