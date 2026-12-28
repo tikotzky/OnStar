@@ -29,6 +29,7 @@ from .const import (
 from .coordinator import (
     OnStarConfigEntry,
     OnStarCoordinator,
+    OnStarLocationCoordinator,
     OnStarRuntimeData,
     RemoteStartManager,
 )
@@ -133,10 +134,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: OnStarConfigEntry) -> bo
 
     coordinator = OnStarCoordinator(hass, entry, client)
     await coordinator.async_config_entry_first_refresh()
+    # A location failure shouldn't stop diagnostics and commands from loading.
+    location = OnStarLocationCoordinator(hass, entry, client)
+    await location.async_refresh()
 
     entry.runtime_data = OnStarRuntimeData(
         client=client,
         coordinator=coordinator,
+        location=location,
         remote_start=RemoteStartManager(hass, entry, client),
         details=details,
         commands=_command_names(details),

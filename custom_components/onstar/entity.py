@@ -8,7 +8,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN
-from .coordinator import OnStarConfigEntry, OnStarCoordinator
+from .coordinator import OnStarConfigEntry, OnStarCoordinator, OnStarLocationCoordinator
 
 
 def vehicle_meta(entry: OnStarConfigEntry) -> dict[str, Any]:
@@ -30,13 +30,17 @@ def device_info(entry: OnStarConfigEntry) -> DeviceInfo:
     )
 
 
-class OnStarEntity(CoordinatorEntity[OnStarCoordinator]):
+class OnStarEntity[CoordinatorT: OnStarCoordinator | OnStarLocationCoordinator = OnStarCoordinator](
+    CoordinatorEntity[CoordinatorT]
+):
     """Coordinator-backed OnStar entity."""
 
     _attr_has_entity_name = True
 
-    def __init__(self, entry: OnStarConfigEntry, key: str) -> None:
-        super().__init__(entry.runtime_data.coordinator)
+    def __init__(
+        self, entry: OnStarConfigEntry, key: str, coordinator: CoordinatorT | None = None
+    ) -> None:
+        super().__init__(coordinator or entry.runtime_data.coordinator)
         self.entry = entry
         self._attr_unique_id = f"{entry.runtime_data.client.vin}_{key}"
         self._attr_device_info = device_info(entry)

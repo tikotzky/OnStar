@@ -12,8 +12,17 @@ CONF_SCAN_INTERVAL = "scan_interval"
 CONF_RUN_MINUTES_PER_START = "run_minutes_per_start"
 CONF_ALLOW_EXTENSION = "allow_extension"
 
+CONF_LIVE_INTERVAL = "live_interval"
+CONF_PARKED_INTERVAL = "parked_interval"
+
 DEFAULT_SCAN_INTERVAL = 30  # minutes; GM rate-limits aggressively
 MIN_SCAN_INTERVAL = 10
+# Seconds between reads of GM's cached location. These don't contact the car.
+DEFAULT_LIVE_INTERVAL = 15  # while it is driving; the app itself uses 3-5
+DEFAULT_PARKED_INTERVAL = 120
+MIN_LOCATION_INTERVAL = 5
+MAX_LOCATION_BACKOFF = 30 * 60
+MAX_LOCATION_FAILURES = 5
 DEFAULT_RUN_MINUTES_PER_START = 10  # most GM vehicles; some newer ones are 15 or 20
 DEFAULT_ALLOW_EXTENSION = True
 

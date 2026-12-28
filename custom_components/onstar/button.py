@@ -86,7 +86,7 @@ BUTTONS: tuple[OnStarButtonDescription, ...] = (
         translation_key="refresh_location",
         icon="mdi:crosshairs-gps",
         entity_category=EntityCategory.DIAGNOSTIC,
-        press=lambda e: e.runtime_data.coordinator.async_refresh_location(),
+        press=lambda e: e.runtime_data.location.async_refresh_location(),
     ),
     OnStarButtonDescription(
         key="refresh_data",

@@ -48,14 +48,19 @@ from .const import (
     CONF_BRAND,
     CONF_DEVICE_ID,
     CONF_GM_TOKEN,
+    CONF_LIVE_INTERVAL,
     CONF_MS_TOKENS,
+    CONF_PARKED_INTERVAL,
     CONF_RUN_MINUTES_PER_START,
     CONF_SCAN_INTERVAL,
     CONF_VIN,
     DEFAULT_ALLOW_EXTENSION,
+    DEFAULT_LIVE_INTERVAL,
+    DEFAULT_PARKED_INTERVAL,
     DEFAULT_RUN_MINUTES_PER_START,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    MIN_LOCATION_INTERVAL,
     MIN_SCAN_INTERVAL,
 )
 
@@ -267,6 +272,8 @@ class OnStarOptionsFlow(OptionsFlow):
             return self.async_create_entry(
                 data={
                     CONF_SCAN_INTERVAL: int(user_input[CONF_SCAN_INTERVAL]),
+                    CONF_LIVE_INTERVAL: int(user_input[CONF_LIVE_INTERVAL]),
+                    CONF_PARKED_INTERVAL: int(user_input[CONF_PARKED_INTERVAL]),
                     CONF_RUN_MINUTES_PER_START: int(user_input[CONF_RUN_MINUTES_PER_START]),
                     CONF_ALLOW_EXTENSION: user_input[CONF_ALLOW_EXTENSION],
                 }
@@ -281,6 +288,22 @@ class OnStarOptionsFlow(OptionsFlow):
                     ): NumberSelector(
                         NumberSelectorConfig(
                             min=MIN_SCAN_INTERVAL, max=720, step=5, unit_of_measurement="min",
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_LIVE_INTERVAL, default=opts.get(CONF_LIVE_INTERVAL, DEFAULT_LIVE_INTERVAL)
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=MIN_LOCATION_INTERVAL, max=3600, step=5, unit_of_measurement="s",
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_PARKED_INTERVAL, default=opts.get(CONF_PARKED_INTERVAL, DEFAULT_PARKED_INTERVAL)
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=MIN_LOCATION_INTERVAL, max=3600, step=5, unit_of_measurement="s",
                             mode=NumberSelectorMode.BOX,
                         )
                     ),

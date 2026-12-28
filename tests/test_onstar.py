@@ -276,6 +276,26 @@ async def test_v1_fallback(hass, aioclient_mock) -> None:
     assert client._cmd_version == "v1"
 
 
+def _location_response(source: str, age: float) -> dict:
+    occurred = dt_util.utcnow() - timedelta(seconds=age)
+    return {
+        "telemetry": {
+            **LOC["telemetry"],
+            "occurredTs": occurred.isoformat(),
+            "lastUpdateSrc": source,
+            "lastUpdateId": "id-1",
+        }
+    }
+
+
+def _replace_location(aioclient_mock, **response) -> None:
+    calls = list(aioclient_mock.mock_calls)
+    aioclient_mock.clear_requests()
+    aioclient_mock.mock_calls.extend(calls)
+    aioclient_mock.get(re.compile(r".*/digitaltwin/.*"), **response)
+    mock_gm(aioclient_mock)
+
+
 def _calls(aioclient_mock, part: str) -> list:
     return [c for c in aioclient_mock.mock_calls if part in str(c[1])]
 
@@ -328,6 +348,70 @@ async def test_request_headers_match_the_app(hass, aioclient_mock) -> None:
     command = _calls(aioclient_mock, "/veh/cmd/v3/lock/")[0][3]
     assert command["User-Agent"] == "myOwner App" and command["Push-Request"] == "allow"
     assert command["Content-Type"] == "application/json; charset=utf-8"
+
+
+async def test_location_follows_the_car(hass, aioclient_mock, freezer) -> None:
+    mock_gm(aioclient_mock)
+    _replace_location(aioclient_mock, json=_location_response("HSVT", age=5))
+    entry = await _set_up(hass)
+    coordinator = entry.runtime_data.location
+    assert coordinator.update_interval == timedelta(seconds=15)
+    first = _calls(aioclient_mock, "/digitaltwin/")
+    assert parse_qsl(first[0][1].query_string) == [
+        ("sms", "false"), ("region", "na"), ("inContext", "true"), ("live", "0"),
+    ]
+    diagnostics_reads = len(_calls(aioclient_mock, "/healthstatus/"))
+
+    # still streaming: read again soon, naming the fix we already have
+    occurred = int(coordinator.fix.occurred_at.timestamp())
+    freezer.tick(timedelta(seconds=16))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    second = _calls(aioclient_mock, "/digitaltwin/")
+    assert len(second) == len(first) + 1
+    assert parse_qsl(second[-1][1].query_string)[2:] == [
+        ("inContext", "true"), ("live", "1"), ("prevSrc", "HSVT"),
+        ("prevUTime", str(occurred)), ("prevUpdateId", "id-1"),
+    ]
+    assert len(_calls(aioclient_mock, "/healthstatus/")) == diagnostics_reads
+
+    # parked: slow down
+    _replace_location(aioclient_mock, json=_location_response("HSVT", age=600))
+    await coordinator.async_refresh()
+    assert coordinator.update_interval == timedelta(seconds=120)
+    tracker = next(s for s in hass.states.async_all("device_tracker"))
+    assert tracker.attributes["live"] is False and tracker.attributes["source"] == "HSVT"
+    assert tracker.attributes["updated"]
+
+
+async def test_location_backs_off_and_recovers(hass, aioclient_mock) -> None:
+    mock_gm(aioclient_mock)
+    _replace_location(aioclient_mock, json=_location_response("HSVT", age=5))
+    coordinator = (await _set_up(hass)).runtime_data.location
+
+    _replace_location(aioclient_mock, status=500)
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success and coordinator.update_interval == timedelta(seconds=30)
+
+    _replace_location(aioclient_mock, status=429, headers={"Retry-After": "3000"})
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success and coordinator.update_interval == timedelta(seconds=3000)
+
+    _replace_location(aioclient_mock, status=429)
+    for _ in range(3):
+        await coordinator.async_refresh()
+    assert not coordinator.last_update_success
+
+    _replace_location(aioclient_mock, json=_location_response("HSVT", age=5))
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success and coordinator.update_interval == timedelta(seconds=15)
+
+
+async def test_location_failure_does_not_block_setup(hass, aioclient_mock) -> None:
+    mock_gm(aioclient_mock)
+    _replace_location(aioclient_mock, status=500)
+    await _set_up(hass)
+    assert any(s.entity_id.endswith("odometer") for s in hass.states.async_all("sensor"))
 
 
 @pytest.mark.parametrize("value", ["2026-12-28T18:15:09Z", "2026-12-28T18:15:09", 1798481709, 1798481709000, "1798481709000"])

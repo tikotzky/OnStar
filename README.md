@@ -73,7 +73,8 @@ If you have more than one OnStar vehicle, add `config_entry_id`.
 
 ## Options
 
-- **Update interval** (default 30 min, minimum 10). GM rate-limits, and polling too often can get commands throttled.
+- **Update interval** (default 30 min, minimum 10) for diagnostics. GM rate-limits, and polling too often can get commands throttled.
+- **Location interval while driving** (default 15 s) and **while parked** (default 120 s). The car streams its position to GM while it is driving; these read GM's copy and don't contact the car. After errors or a 429 the integration waits longer by itself.
 - **Engine run time per remote start**: your vehicle's cycle length.
 - **Allow a second start to extend the run time**
 

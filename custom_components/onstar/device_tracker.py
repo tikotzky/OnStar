@@ -8,7 +8,7 @@ from homeassistant.components.device_tracker import TrackerEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .coordinator import OnStarConfigEntry
+from .coordinator import OnStarConfigEntry, OnStarLocationCoordinator
 from .entity import OnStarEntity
 
 
@@ -20,16 +20,16 @@ async def async_setup_entry(
     async_add_entities([OnStarTracker(entry)])
 
 
-class OnStarTracker(OnStarEntity, TrackerEntity):
+class OnStarTracker(OnStarEntity[OnStarLocationCoordinator], TrackerEntity):
     _attr_translation_key = "location"
     _attr_name = None  # use the device name
 
     def __init__(self, entry: OnStarConfigEntry) -> None:
-        super().__init__(entry, "location")
+        super().__init__(entry, "location", entry.runtime_data.location)
 
     @property
     def _telemetry(self) -> dict[str, Any]:
-        loc = (self.coordinator.data or {}).get("location") or {}
+        loc = self.coordinator.data or {}
         return ((loc.get("telemetry") or {}).get("data")) or {}
 
     @property
@@ -48,12 +48,13 @@ class OnStarTracker(OnStarEntity, TrackerEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        tel = self._telemetry
-        vel = tel.get("velocity") or {}
-        session = tel.get("session") or {}
+        velocity = self._telemetry.get("velocity") or {}
+        fix = self.coordinator.fix
         attrs = {
-            "speed_kph": vel.get("spdInKph"),
-            "heading": vel.get("dir"),
-            "updated": session.get("lastUpdated") or session.get("timestamp") or tel.get("timestamp"),
+            "speed_kph": velocity.get("spdInKph"),
+            "heading": velocity.get("dir"),
+            "updated": fix.occurred_at and fix.occurred_at.isoformat(),
+            "source": fix.source,
+            "live": fix.is_live(),
         }
         return {k: v for k, v in attrs.items() if v is not None} or None

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -16,16 +15,22 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import OnStarAuthError, OnStarClient, OnStarError, OnStarRateLimited
+from .api import LocationFix, OnStarAuthError, OnStarClient, OnStarError, OnStarRateLimited
 from .const import (
     CONF_ALLOW_EXTENSION,
+    CONF_LIVE_INTERVAL,
+    CONF_PARKED_INTERVAL,
     CONF_RUN_MINUTES_PER_START,
     CONF_SCAN_INTERVAL,
     DEFAULT_ALLOW_EXTENSION,
+    DEFAULT_LIVE_INTERVAL,
+    DEFAULT_PARKED_INTERVAL,
     DEFAULT_RUN_MINUTES_PER_START,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     EXTEND_LEAD_SECONDS,
+    MAX_LOCATION_BACKOFF,
+    MAX_LOCATION_FAILURES,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -37,6 +42,7 @@ type OnStarConfigEntry = ConfigEntry[OnStarRuntimeData]
 class OnStarRuntimeData:
     client: OnStarClient
     coordinator: OnStarCoordinator
+    location: OnStarLocationCoordinator
     remote_start: RemoteStartManager
     details: dict[str, Any]
     commands: set[str] | None  # None = unknown, assume everything
@@ -44,7 +50,7 @@ class OnStarRuntimeData:
 
 
 class OnStarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
-    """Polls diagnostics and the (cached) digital-twin location."""
+    """Polls diagnostics."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: OnStarClient) -> None:
         minutes = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
@@ -59,25 +65,70 @@ class OnStarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.units: dict[str, str] = {}  # last good unit per element (GM sometimes sends null)
 
     async def _async_update_data(self) -> dict[str, Any]:
-        previous = self.data or {}
-        results = await asyncio.gather(
-            self.client.diagnostics(), self.client.location(refresh=False), return_exceptions=True
+        try:
+            return {"diagnostics": await self.client.diagnostics()}
+        except OnStarAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except OnStarError as err:
+            raise UpdateFailed(f"OnStar update failed: {err}") from err
+
+
+class OnStarLocationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+    """Polls GM's cached location: quickly while the car is driving, slowly otherwise."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: OnStarClient) -> None:
+        self._live_interval = timedelta(
+            seconds=entry.options.get(CONF_LIVE_INTERVAL, DEFAULT_LIVE_INTERVAL)
         )
-        for res in results:
-            if isinstance(res, OnStarAuthError):
-                raise ConfigEntryAuthFailed(str(res)) from res
-        diag, loc = results
-        if isinstance(diag, Exception) and isinstance(loc, Exception):
-            if isinstance(diag, OnStarRateLimited):
-                raise UpdateFailed(f"Rate limited by GM: {diag}") from diag
-            raise UpdateFailed(f"OnStar update failed: {diag}") from diag
-        for name, res in (("diagnostics", diag), ("location", loc)):
-            if isinstance(res, Exception):
-                _LOGGER.warning("OnStar %s update failed, keeping last value: %s", name, res)
-        return {
-            "diagnostics": previous.get("diagnostics", {}) if isinstance(diag, Exception) else diag,
-            "location": previous.get("location", {}) if isinstance(loc, Exception) else loc,
-        }
+        self._parked_interval = timedelta(
+            seconds=entry.options.get(CONF_PARKED_INTERVAL, DEFAULT_PARKED_INTERVAL)
+        )
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=entry,
+            name=f"{DOMAIN} {client.vin} location",
+            update_interval=self._parked_interval,
+        )
+        self.client = client
+        self._failures = 0
+
+    @property
+    def fix(self) -> LocationFix:
+        return LocationFix.from_response(self.data or {})
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        try:
+            loc = await self.client.location()
+        except OnStarAuthError as err:
+            raise ConfigEntryAuthFailed(str(err)) from err
+        except OnStarError as err:
+            self._back_off(err)
+            if self.data and self._failures < MAX_LOCATION_FAILURES:
+                _LOGGER.debug("Keeping the last OnStar location: %s", err)
+                return self.data
+            raise UpdateFailed(f"OnStar location failed: {err}") from err
+        self._accept(loc)
+        return loc
+
+    def _accept(self, loc: dict[str, Any]) -> None:
+        self._failures = 0
+        self.update_interval = (
+            self._live_interval
+            if LocationFix.from_response(loc).is_live()
+            else self._parked_interval
+        )
+
+    def _back_off(self, err: OnStarError) -> None:
+        """Double the wait on each failure; a rate limit starts from the parked interval."""
+        self._failures += 1
+        wait = self.update_interval or self._parked_interval
+        if isinstance(err, OnStarRateLimited):
+            wait = max(wait, self._parked_interval)
+        wait = min(wait * 2, timedelta(seconds=MAX_LOCATION_BACKOFF))
+        if isinstance(err, OnStarRateLimited) and err.retry_after:
+            wait = max(wait, timedelta(seconds=err.retry_after))
+        self.update_interval = wait
 
     async def async_refresh_location(self) -> None:
         """Ask the car for a fresh position (slow, counts against GM limits)."""
@@ -87,7 +138,8 @@ class OnStarCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise ConfigEntryAuthFailed(str(err)) from err
         except OnStarError as err:
             raise HomeAssistantError(f"Location refresh failed: {err}") from err
-        self.async_set_updated_data({**(self.data or {}), "location": loc})
+        self._accept(loc)
+        self.async_set_updated_data(loc)
 
 
 class RemoteStartManager:
