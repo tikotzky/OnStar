@@ -32,9 +32,9 @@ TO_REDACT = {
 
 # Read-only questions to GM's vehicle state service, to learn what it can report.
 PROBES = {
-    "schema": "{__schema{types{name kind fields{name}}}}",
-    "common": 'query q{vehicle(vin:"VIN",auth:AUTHZ,region:NA){vehicleStatus{commonElements{IGN_CYL{value eventType cts} DIR{value eventType cts}}}}}',
-    "ev": 'query q{vehicle(vin:"VIN",auth:AUTHZ,region:NA){vehicleStatus{ev{CHARGE_STATE{value cts} EV_PLUG_STATE{value cts} EV_BATTERY_LEVEL{value cts} EV_RANGE{value cts}}}}}',
+    "common": 'query q{vehicle(vin:"VIN",auth:AUTHZ,region:NA){vehicleStatus{commonElements{IGN_CYL{value cts} IGN_STATE{value cts} CURRENT_SPEED{value cts}}}}}',
+    "diagnostics": 'query q{vehicle(vin:"VIN",auth:AUTHZ,region:NA){vehicleStatus{diagnostics{REMOTE_START_STATUS{value cts} CABIN_PRECONDITIONING_REQUEST{value cts} ESTIMATED_CABIN_TEMPERATURE{value cts} SYSTEM_POWER_MODE{value cts} SYSTEM_POWER_MODE_AUTHENTICATED{value cts} AMBIENT_AIR_TEMPERATURE{value cts}}}}}',
+    "ev": 'query q{vehicle(vin:"VIN",auth:AUTHZ,region:NA){vehicleStatus{ev{CABIN_PRECOND_REQUEST{value cts} IGNITION_STATE{value cts} VEHICLE_MOTION_MOVEMENT_STATE{value cts} VEH_IN_HOME_LOCATION{value cts} SCHEDULED_CABIN_PRECONDTION_CUSTOM_SET_REQ_ACTIVE{value cts} SCHEDULED_CABIN_PRECONDTION_CUSTOM_SET_VALUE{value cts} EV_PLUG_STATE{value cts} CHARGE_STATE{value cts}}}}}',
 }
 
 
