@@ -185,7 +185,7 @@ class RemoteStartManager:
         self.entry = entry
         self.client = client
         self.vehicle_minutes, self.extension_type = remote_start_features(details)
-        self.temperature_entitled = cabin_temperature_entitled(details)
+        self.temperature_entitled = cabin_temperature_entitled(details, client.vin)
         self.cabin_fahrenheit: float = DEFAULT_CABIN_F  # set by the temperature number entity
         self.started_at: datetime | None = None
         self.ends_at: datetime | None = None

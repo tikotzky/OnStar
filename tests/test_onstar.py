@@ -513,7 +513,9 @@ def test_gm_celsius(fahrenheit, sent) -> None:
 async def test_entitled_vehicle_starts_with_a_cabin_temperature(hass, aioclient_mock, freezer) -> None:
     mock_gm(aioclient_mock)
     aioclient_mock._mocks = [m for m in aioclient_mock._mocks if "vehicle-details" not in str(m._url)]
-    entitled = {**DETAILS, "entitlements": [{"name": "EvPreconditionCabinTemp", "eligible": True}]}
+    device = {"id": VIN, "permissions": ["LOCK", "EV_PRECONDITION_CABIN_TEMP"], "disabledPermissions": []}
+    commands = {**DETAILS["commands"], "permissions": {"devicePermissions": [device]}}
+    entitled = {**DETAILS, "commands": commands}
     aioclient_mock.get(re.compile(r".*/vehicle-details/v1/.*"), json=entitled)
     hass.config.units = US_CUSTOMARY_SYSTEM
     await _set_up(hass)
@@ -549,3 +551,15 @@ async def test_a_start_without_minutes_runs_the_vehicles_full_time(hass, aioclie
     assert _attrs(hass)["running"] is False
     assert len(_cmds(aioclient_mock, "start")) == 1
     assert not _cmds(aioclient_mock, "cancelStart")
+
+
+def test_cabin_temperature_entitlement_is_per_vehicle_and_must_be_granted() -> None:
+    def details(device: dict) -> dict:
+        return {"commands": {"permissions": {"devicePermissions": [device]}}}
+
+    granted = {"id": VIN, "permissions": ["PRECONDITION_CABIN_TEMP"]}
+    assert api.cabin_temperature_entitled(details(granted), VIN)
+    assert not api.cabin_temperature_entitled(details({**granted, "id": "OTHERVIN"}), VIN)
+    disabled = {"id": VIN, "permissions": [], "disabledPermissions": [{"code": "EV_PRECONDITION_CABIN_TEMP", "reason": "X"}]}
+    assert not api.cabin_temperature_entitled(details(disabled), VIN)
+    assert not api.cabin_temperature_entitled(DETAILS, VIN)

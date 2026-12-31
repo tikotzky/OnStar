@@ -774,16 +774,43 @@ def _find_key(data: Any, key: str, depth: int = 0) -> Any:
     return None
 
 
-CABIN_TEMPERATURE_ENTITLEMENTS = ("EvPreconditionCabinTemp", "PreconditionCabinTemp")
+CABIN_TEMPERATURE_ENTITLEMENTS = {"EV_PRECONDITION_CABIN_TEMP", "PRECONDITION_CABIN_TEMP"}
 
 
-def cabin_temperature_entitled(details: Any) -> bool:
-    """True if the vehicle details name a cabin preconditioning entitlement.
+def cabin_temperature_entitled(details: Any, vin: str | None = None) -> bool:
+    """True if the vehicle may be started with a cabin temperature.
 
-    The app sends a cabin temperature with a start only to these vehicles.
+    The app builds its entitlements from the details' commands section: every
+    string in commands.permissions.devicePermissions[id == vin].permissions is
+    an eligible entitlement. It sends a temperature when one of the two cabin
+    preconditioning entitlements is there.
     """
-    text = json.dumps(details, default=str).lower()
-    return any(f'"{name.lower()}"' in text for name in CABIN_TEMPERATURE_ENTITLEMENTS)
+    devices = _find_list(details, "devicePermissions")
+    for device in devices:
+        if not isinstance(device, dict) or (vin and device.get("id") not in (None, vin)):
+            continue
+        granted = device.get("permissions")
+        if isinstance(granted, list) and CABIN_TEMPERATURE_ENTITLEMENTS.intersection(
+            item for item in granted if isinstance(item, str)
+        ):
+            return True
+    return False
+
+
+def _find_list(data: Any, key: str, depth: int = 0) -> list[Any]:
+    if depth > 6:
+        return []
+    if isinstance(data, dict):
+        if isinstance(data.get(key), list):
+            return data[key]
+        for value in data.values():
+            if hit := _find_list(value, key, depth + 1):
+                return hit
+    elif isinstance(data, list):
+        for value in data:
+            if hit := _find_list(value, key, depth + 1):
+                return hit
+    return []
 
 
 def gm_celsius(fahrenheit: float) -> float | int:
