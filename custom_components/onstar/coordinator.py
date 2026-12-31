@@ -24,6 +24,7 @@ from .api import (
     OnStarRateLimited,
     cabin_temperature_entitled,
     command_completion_time,
+    command_payload,
     remote_start_features,
 )
 from .const import (
@@ -191,6 +192,10 @@ class RemoteStartManager:
         self.ends_at: datetime | None = None
         self.extended = False
         self.last_error: str | None = None
+        # What the car reported with the last start: whether the climate is on
+        # and how warm the cabin is.
+        self.preconditioning: str | None = None
+        self.cabin_celsius: float | None = None
         self.ignition: str | None = None
         self.ignition_changed: datetime | None = None
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -260,6 +265,8 @@ class RemoteStartManager:
         self._clear_timers()
         self.started_at = None
         self.ends_at = None
+        self.preconditioning = None
+        self.cabin_celsius = None
         self._notify()
 
     @callback
@@ -277,6 +284,7 @@ class RemoteStartManager:
             )
         self._clear_timers()
         reply = await self._send(self._start, "Remote start")
+        self._read_car_report(reply)
 
         per = self.per_start_minutes
         now = dt_util.utcnow()
@@ -301,11 +309,20 @@ class RemoteStartManager:
         )
         self._notify()
 
+    def _read_car_report(self, reply: Any) -> None:
+        payload = command_payload(reply)
+        self.preconditioning = payload.get("cabinPreconditioningStatus")
+        temperature = payload.get("estimatedCabinTemperature")
+        self.cabin_celsius = temperature if isinstance(temperature, (int, float)) else None
+        if self.sends_temperature and payload and self.preconditioning != "ACTIVE":
+            self.last_error = f"Car reported cabin preconditioning {self.preconditioning}, not ACTIVE"
+            _LOGGER.warning("OnStar remote start: %s", self.last_error)
+
     async def async_set_temperature(self, fahrenheit: float) -> None:
         """Remember the cabin temperature; while running, send it to the car as the app does."""
         self.cabin_fahrenheit = fahrenheit
         if self.is_running and self.sends_temperature:
-            await self._send(self._start, "Temperature change")
+            self._read_car_report(await self._send(self._start, "Temperature change"))
         self._notify()
 
     async def async_cancel(self) -> None:

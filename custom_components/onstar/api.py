@@ -652,6 +652,15 @@ class OnStarClient:
         except (KeyError, TypeError, AttributeError):
             return None, None
 
+    async def graphql(self, query: str) -> Any:
+        """Run a read-only query against GM's vehicle state service."""
+        return await self._request(
+            "POST",
+            f"{SERVICE_URL}/veh/datadelivery/digitaltwin/gql/v1/graphql",
+            {"query": query},
+            {"Content-Type": "application/json; charset=utf-8"},
+        )
+
     async def lock(self) -> dict[str, Any]:
         return await self.command("lock", {"lockDoorRequest": {"delay": 0}})
 
@@ -742,6 +751,19 @@ def command_completion_time(data: Any) -> datetime | None:
         return None
     src = data.get("commandResponse") if isinstance(data.get("commandResponse"), dict) else data
     return _parse_time(src.get("completionTime"))
+
+
+def command_payload(data: Any) -> dict[str, Any]:
+    """What the car reported back with a finished command.
+
+    A start on an EV carries cabinPreconditioningStatus (ACTIVE while the
+    climate runs) and estimatedCabinTemperature in Celsius.
+    """
+    if not isinstance(data, dict):
+        return {}
+    src = data.get("commandResponse") if isinstance(data.get("commandResponse"), dict) else data
+    payload = src.get("payload")
+    return payload if isinstance(payload, dict) else {}
 
 
 def remote_start_features(details: Any) -> tuple[float | None, str | None]:

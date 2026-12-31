@@ -30,15 +30,30 @@ TO_REDACT = {
 }
 
 
+# Read-only questions to GM's vehicle state service, to learn what it can report.
+PROBES = {
+    "schema": "{__schema{types{name kind fields{name}}}}",
+    "common": 'query q{vehicle(vin:"VIN",auth:AUTHZ,region:NA){vehicleStatus{commonElements{IGN_CYL{value eventType cts} DIR{value eventType cts}}}}}',
+    "ev": 'query q{vehicle(vin:"VIN",auth:AUTHZ,region:NA){vehicleStatus{ev{CHARGE_STATE{value cts} EV_PLUG_STATE{value cts} EV_BATTERY_LEVEL{value cts} EV_RANGE{value cts}}}}}',
+}
+
+
 async def async_get_config_entry_diagnostics(
     hass: HomeAssistant, entry: OnStarConfigEntry
 ) -> dict[str, Any]:
     data = entry.runtime_data
     manager = data.remote_start
     vin = data.client.vin
+    probes: dict[str, Any] = {}
+    for name, query in PROBES.items():
+        try:
+            probes[name] = await data.client.graphql(query.replace("VIN", vin))
+        except Exception as err:  # noqa: BLE001 - a probe must never break the download
+            probes[name] = f"failed: {err}"
     return _without(
         async_redact_data(
             {
+                "vehicle_state_probes": probes,
                 "options": dict(entry.options),
                 "details": data.details,
                 "health": (data.coordinator.data or {}).get("diagnostics"),

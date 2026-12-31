@@ -575,3 +575,17 @@ async def test_diagnostics_download_hides_the_vin(hass, aioclient_mock) -> None:
     assert dump["last_command_replies"]["start"]["reply"]["status"] == "SUCCESS"
     assert dump["details"]["commands"]["vehicleCommands"]
     assert VIN not in json.dumps(dump, default=str)
+
+
+async def test_start_reply_shows_what_the_car_reported(hass, aioclient_mock) -> None:
+    mock_gm(aioclient_mock)
+    aioclient_mock._mocks = [m for m in aioclient_mock._mocks if "status/1" not in str(m._url)]
+    payload = {"cabinPreconditioningStatus": "ACTIVE", "estimatedCabinTemperature": 12.5}
+    done = {"requestId": "1", "completionTime": "2026-01-01T00:00:05Z", "status": "SUCCESS", "payload": payload}
+    aioclient_mock.get(f"{S}/veh/cmd/v3/status/1", json=done)
+    await _set_up(hass)
+    await hass.services.async_call(DOMAIN, "remote_start", {}, blocking=True)
+    assert _attrs(hass)["cabin_preconditioning"] == "ACTIVE"
+    assert _attrs(hass)["cabin_temperature_at_start_c"] == 12.5
+    await hass.services.async_call(DOMAIN, "cancel_remote_start", {}, blocking=True)
+    assert _attrs(hass)["cabin_preconditioning"] is None

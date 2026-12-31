@@ -209,6 +209,8 @@ class RemoteStartEndsSensor(SensorEntity):
             "extension_type": self._mgr.extension_type,
             "sends_cabin_temperature": self._mgr.sends_temperature,
             "cabin_temperature_entitled": self._mgr.temperature_entitled,
+            "cabin_preconditioning": self._mgr.preconditioning,
+            "cabin_temperature_at_start_c": self._mgr.cabin_celsius,
             "ignition": self._mgr.ignition,
             "ignition_changed": self._mgr.ignition_changed,
             "last_error": self._mgr.last_error,
