@@ -446,6 +446,8 @@ class OnStarClient:
         self.poll_interval = poll_interval
         self.poll_timeout = poll_timeout
         self._start_timeout = START_POLL_TIMEOUT
+        # The last reply GM gave for each command, for the diagnostics download.
+        self.last_replies: dict[str, Any] = {}
         self._cmd_version: str | None = None  # "v3" or "v1", learned per session
         self._last_fix: LocationFix | None = None
 
@@ -591,6 +593,7 @@ class OnStarClient:
         deadline = time.monotonic() + timeout
         polls = 0
         while True:
+            self.last_replies[name] = {"at": datetime.now(UTC).isoformat(), "polls": polls, "reply": data}
             status, poll_url, ctype = _command_status(data)
             if status in SUCCESS:
                 _LOGGER.info("OnStar %s: GM reported %s after %d polls", name, status, polls)

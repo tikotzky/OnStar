@@ -563,3 +563,15 @@ def test_cabin_temperature_entitlement_is_per_vehicle_and_must_be_granted() -> N
     disabled = {"id": VIN, "permissions": [], "disabledPermissions": [{"code": "EV_PRECONDITION_CABIN_TEMP", "reason": "X"}]}
     assert not api.cabin_temperature_entitled(details(disabled), VIN)
     assert not api.cabin_temperature_entitled(DETAILS, VIN)
+
+
+async def test_diagnostics_download_hides_the_vin(hass, aioclient_mock) -> None:
+    from custom_components.onstar.diagnostics import async_get_config_entry_diagnostics
+
+    mock_gm(aioclient_mock)
+    entry = await _set_up(hass)
+    await hass.services.async_call(DOMAIN, "remote_start", {"minutes": 10}, blocking=True)
+    dump = await async_get_config_entry_diagnostics(hass, entry)
+    assert dump["last_command_replies"]["start"]["reply"]["status"] == "SUCCESS"
+    assert dump["details"]["commands"]["vehicleCommands"]
+    assert VIN not in json.dumps(dump, default=str)
