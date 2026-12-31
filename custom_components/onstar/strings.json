@@ -116,9 +116,6 @@
       }
     },
     "number": {
-      "remote_start_run_time": {
-        "name": "Remote start run time"
-      },
       "remote_start_temperature": {
         "name": "Remote start temperature"
       }

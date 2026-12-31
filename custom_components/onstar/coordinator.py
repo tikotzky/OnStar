@@ -193,7 +193,6 @@ class RemoteStartManager:
         self.last_error: str | None = None
         self.ignition: str | None = None
         self.ignition_changed: datetime | None = None
-        self.run_minutes: float | None = None  # set by the run-time number entity
         self._unsubs: list[CALLBACK_TYPE] = []
         self._listeners: list[Callable[[], None]] = []
 

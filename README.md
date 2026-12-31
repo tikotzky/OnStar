@@ -36,8 +36,7 @@ From then on the integration renews its tokens itself. If GM ever ends the sessi
 | Vehicle health | Overall status, with recommended action as an attribute. |
 | Device tracker | Last known position from OnStar. Use the **Refresh location** button to ask the car for a fresh fix. |
 | Doors lock | Lock and unlock. *Assumed state:* GM doesn't report the actual lock status, so this shows the last command sent. |
-| Remote start / Stop remote start | Uses the **Remote start run time** number. |
-| Remote start run time | Slider (config entity). |
+| Remote start / Stop remote start | Runs for the vehicle's own time; the `onstar.remote_start` action takes `minutes` for a shorter or extended run. |
 | Remote start temperature | Cabin temperature sent with a start, 60 to 90 °F, like "Set to" in GM's app. Only for vehicles with cabin preconditioning (most EVs). Changing it during a run sends the new temperature to the car. |
 | Remote start ends | Timestamp of the current run (`running`, `extended`, `max_minutes`, `minutes_per_start`, `extension_type`, `ignition` and `last_error` attributes). |
 | Honk and flash / Flash lights / Stop horn and lights | |

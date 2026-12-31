@@ -81,7 +81,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     async def remote_start(call: ServiceCall) -> None:
         entry = _entry(call)
         mgr = entry.runtime_data.remote_start
-        minutes = call.data.get(ATTR_MINUTES) or mgr.run_minutes or mgr.per_start_minutes
+        minutes = call.data.get(ATTR_MINUTES) or mgr.per_start_minutes
         await mgr.async_start(minutes)
 
     async def cancel_remote_start(call: ServiceCall) -> None:

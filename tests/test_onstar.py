@@ -181,7 +181,7 @@ async def test_setup_and_entities(hass: HomeAssistant, aioclient_mock) -> None:
     tracker = next(s for e, s in states.items() if e.startswith("device_tracker."))
     assert tracker.attributes["latitude"] == 28.5
     assert any(e.startswith("lock.") for e in states)
-    assert any(e.endswith("remote_start_run_time") for e in states)
+    assert not any(e.endswith("remote_start_run_time") for e in states)
     # tokens were refreshed and persisted
     assert entry.data[CONF_GM_TOKEN]["access_token"] == GM_TOKEN["access_token"]
 
@@ -534,3 +534,18 @@ async def test_other_vehicles_start_without_a_body(hass, aioclient_mock) -> None
     await hass.services.async_call(DOMAIN, "remote_start", {"minutes": 10}, blocking=True)
     assert _body(_cmds(aioclient_mock, "start")[0]) == {}
     assert not [s for s in hass.states.async_all() if s.entity_id.endswith("remote_start_temperature")]
+
+
+async def test_a_start_without_minutes_runs_the_vehicles_full_time(hass, aioclient_mock, freezer) -> None:
+    mock_gm(aioclient_mock)
+    aioclient_mock._mocks = [m for m in aioclient_mock._mocks if "vehicle-details" not in str(m._url)]
+    features = {"features": {"remoteStart": {"remoteStartTimer": 60, "extensionType": "NOT_SUPPORTED"}}}
+    aioclient_mock.get(re.compile(r".*/vehicle-details/v1/.*"), json={**DETAILS, "vehicleMetaData": features})
+    await _set_up(hass)
+    await hass.services.async_call(DOMAIN, "remote_start", {}, blocking=True)
+    await _advance(hass, freezer, 59 * 60, 60)
+    assert _attrs(hass)["running"] is True
+    await _advance(hass, freezer, 2 * 60, 60)
+    assert _attrs(hass)["running"] is False
+    assert len(_cmds(aioclient_mock, "start")) == 1
+    assert not _cmds(aioclient_mock, "cancelStart")

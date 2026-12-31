@@ -33,8 +33,7 @@ BUTTONS: tuple[OnStarButtonDescription, ...] = (
         icon="mdi:car-key",
         commands=("start",),
         press=lambda e: e.runtime_data.remote_start.async_start(
-            e.runtime_data.remote_start.run_minutes
-            or e.runtime_data.remote_start.per_start_minutes
+            e.runtime_data.remote_start.per_start_minutes
         ),
     ),
     OnStarButtonDescription(
