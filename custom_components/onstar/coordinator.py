@@ -22,6 +22,7 @@ from .api import (
     OnStarClient,
     OnStarError,
     OnStarRateLimited,
+    cabin_temperature_entitled,
     command_completion_time,
     remote_start_features,
 )
@@ -31,7 +32,9 @@ from .const import (
     CONF_PARKED_INTERVAL,
     CONF_RUN_MINUTES_PER_START,
     CONF_SCAN_INTERVAL,
+    CONF_SEND_TEMPERATURE,
     DEFAULT_ALLOW_EXTENSION,
+    DEFAULT_CABIN_F,
     DEFAULT_LIVE_INTERVAL,
     DEFAULT_PARKED_INTERVAL,
     DEFAULT_RUN_MINUTES_PER_START,
@@ -43,6 +46,8 @@ from .const import (
     IGNITION_POLL_SECONDS,
     MAX_LOCATION_BACKOFF,
     MAX_LOCATION_FAILURES,
+    SEND_TEMPERATURE_ALWAYS,
+    SEND_TEMPERATURE_AUTO,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -180,6 +185,8 @@ class RemoteStartManager:
         self.entry = entry
         self.client = client
         self.vehicle_minutes, self.extension_type = remote_start_features(details)
+        self.temperature_entitled = cabin_temperature_entitled(details)
+        self.cabin_fahrenheit: float = DEFAULT_CABIN_F  # set by the temperature number entity
         self.started_at: datetime | None = None
         self.ends_at: datetime | None = None
         self.extended = False
@@ -203,6 +210,19 @@ class RemoteStartManager:
         if self.extension_type == EXTENSION_NOT_SUPPORTED:
             return False
         return bool(self.entry.options.get(CONF_ALLOW_EXTENSION, DEFAULT_ALLOW_EXTENSION))
+
+    @property
+    def sends_temperature(self) -> bool:
+        """Whether a start carries a cabin temperature, as the app's does for entitled vehicles."""
+        choice = self.entry.options.get(CONF_SEND_TEMPERATURE, SEND_TEMPERATURE_AUTO)
+        if choice == SEND_TEMPERATURE_AUTO:
+            return self.temperature_entitled
+        return choice == SEND_TEMPERATURE_ALWAYS
+
+    def _start(self) -> Any:
+        return self.client.start(
+            cabin_fahrenheit=self.cabin_fahrenheit if self.sends_temperature else None
+        )
 
     @property
     def max_minutes(self) -> float:
@@ -257,7 +277,7 @@ class RemoteStartManager:
                 "Requested %s min remote start; capping to %.1f min (vehicle limit)", minutes, capped
             )
         self._clear_timers()
-        reply = await self._send(self.client.start, "Remote start")
+        reply = await self._send(self._start, "Remote start")
 
         per = self.per_start_minutes
         now = dt_util.utcnow()
@@ -280,6 +300,13 @@ class RemoteStartManager:
                 self.hass, self._async_check_ignition, timedelta(seconds=IGNITION_POLL_SECONDS)
             )
         )
+        self._notify()
+
+    async def async_set_temperature(self, fahrenheit: float) -> None:
+        """Remember the cabin temperature; while running, send it to the car as the app does."""
+        self.cabin_fahrenheit = fahrenheit
+        if self.is_running and self.sends_temperature:
+            await self._send(self._start, "Temperature change")
         self._notify()
 
     async def async_cancel(self) -> None:

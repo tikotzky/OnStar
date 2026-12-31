@@ -207,6 +207,8 @@ class RemoteStartEndsSensor(SensorEntity):
             "minutes_per_start": self._mgr.per_start_minutes,
             "minutes_per_start_source": "vehicle" if self._mgr.vehicle_minutes else "option",
             "extension_type": self._mgr.extension_type,
+            "sends_cabin_temperature": self._mgr.sends_temperature,
+            "cabin_temperature_entitled": self._mgr.temperature_entitled,
             "ignition": self._mgr.ignition,
             "ignition_changed": self._mgr.ignition_changed,
             "last_error": self._mgr.last_error,

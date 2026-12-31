@@ -26,6 +26,7 @@ from homeassistant.helpers.selector import (
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
 )
@@ -53,12 +54,15 @@ from .const import (
     CONF_PARKED_INTERVAL,
     CONF_RUN_MINUTES_PER_START,
     CONF_SCAN_INTERVAL,
+    CONF_SEND_TEMPERATURE,
     CONF_VIN,
     DEFAULT_ALLOW_EXTENSION,
     DEFAULT_LIVE_INTERVAL,
     DEFAULT_PARKED_INTERVAL,
     DEFAULT_RUN_MINUTES_PER_START,
     DEFAULT_SCAN_INTERVAL,
+    SEND_TEMPERATURE_AUTO,
+    SEND_TEMPERATURE_CHOICES,
     DOMAIN,
     MIN_LOCATION_INTERVAL,
     MIN_SCAN_INTERVAL,
@@ -276,6 +280,7 @@ class OnStarOptionsFlow(OptionsFlow):
                     CONF_PARKED_INTERVAL: int(user_input[CONF_PARKED_INTERVAL]),
                     CONF_RUN_MINUTES_PER_START: int(user_input[CONF_RUN_MINUTES_PER_START]),
                     CONF_ALLOW_EXTENSION: user_input[CONF_ALLOW_EXTENSION],
+                    CONF_SEND_TEMPERATURE: user_input[CONF_SEND_TEMPERATURE],
                 }
             )
         opts = self.config_entry.options
@@ -320,6 +325,16 @@ class OnStarOptionsFlow(OptionsFlow):
                         CONF_ALLOW_EXTENSION,
                         default=opts.get(CONF_ALLOW_EXTENSION, DEFAULT_ALLOW_EXTENSION),
                     ): BooleanSelector(),
+                    vol.Required(
+                        CONF_SEND_TEMPERATURE,
+                        default=opts.get(CONF_SEND_TEMPERATURE, SEND_TEMPERATURE_AUTO),
+                    ): SelectSelector(
+                        SelectSelectorConfig(
+                            options=SEND_TEMPERATURE_CHOICES,
+                            translation_key=CONF_SEND_TEMPERATURE,
+                            mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
                 }
             ),
         )

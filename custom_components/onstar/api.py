@@ -616,11 +616,21 @@ class OnStarClient:
             if isinstance(reply, dict) and _command_status(reply)[0]:
                 data = reply
 
-    async def start(self, extend: bool = False) -> dict[str, Any]:
-        """Remote start. extend=True is the app's extend/reset of a running timer."""
-        return await self.command(
-            "start", START_REQUEST_BODY if extend else None, timeout=self._start_timeout
-        )
+    async def start(
+        self, extend: bool = False, cabin_fahrenheit: float | None = None
+    ) -> dict[str, Any]:
+        """Remote start.
+
+        extend=True is the app's extend/reset of a running timer. cabin_fahrenheit
+        is the app's start for vehicles with cabin preconditioning, and re-sent
+        while running it changes the temperature.
+        """
+        body: Any = None
+        if extend:
+            body = START_REQUEST_BODY
+        elif cabin_fahrenheit is not None:
+            body = {"cabinTemperature": gm_celsius(cabin_fahrenheit)}
+        return await self.command("start", body, timeout=self._start_timeout)
 
     async def cancel_start(self) -> dict[str, Any]:
         return await self.command("cancelStart", START_REQUEST_BODY, timeout=self._start_timeout)
@@ -762,3 +772,21 @@ def _find_key(data: Any, key: str, depth: int = 0) -> Any:
             if (hit := _find_key(value, key, depth + 1)) is not None:
                 return hit
     return None
+
+
+CABIN_TEMPERATURE_ENTITLEMENTS = ("EvPreconditionCabinTemp", "PreconditionCabinTemp")
+
+
+def cabin_temperature_entitled(details: Any) -> bool:
+    """True if the vehicle details name a cabin preconditioning entitlement.
+
+    The app sends a cabin temperature with a start only to these vehicles.
+    """
+    text = json.dumps(details, default=str).lower()
+    return any(f'"{name.lower()}"' in text for name in CABIN_TEMPERATURE_ENTITLEMENTS)
+
+
+def gm_celsius(fahrenheit: float) -> float | int:
+    """The app's own Fahrenheit to Celsius map (not a real conversion): 60-90 F -> 16-31 C."""
+    value = fahrenheit / 2 - 14
+    return int(value) if value == int(value) else value

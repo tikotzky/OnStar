@@ -17,6 +17,7 @@ from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
 from custom_components.onstar import api
 from custom_components.onstar.const import (
@@ -502,3 +503,34 @@ async def test_failed_command_is_an_error(hass, aioclient_mock) -> None:
         await hass.services.async_call(DOMAIN, "remote_start", {"minutes": 10}, blocking=True)
     assert _attrs(hass)["running"] is False
     assert "command failed" in _attrs(hass)["last_error"]
+
+
+@pytest.mark.parametrize(("fahrenheit", "sent"), [(72, 22), (73, 22.5), (60, 16), (90, 31)])
+def test_gm_celsius(fahrenheit, sent) -> None:
+    assert api.gm_celsius(fahrenheit) == sent
+
+
+async def test_entitled_vehicle_starts_with_a_cabin_temperature(hass, aioclient_mock, freezer) -> None:
+    mock_gm(aioclient_mock)
+    aioclient_mock._mocks = [m for m in aioclient_mock._mocks if "vehicle-details" not in str(m._url)]
+    entitled = {**DETAILS, "entitlements": [{"name": "EvPreconditionCabinTemp", "eligible": True}]}
+    aioclient_mock.get(re.compile(r".*/vehicle-details/v1/.*"), json=entitled)
+    hass.config.units = US_CUSTOMARY_SYSTEM
+    await _set_up(hass)
+    assert _attrs(hass)["sends_cabin_temperature"] is True
+
+    await hass.services.async_call(DOMAIN, "remote_start", {"minutes": 10}, blocking=True)
+    assert _body(_cmds(aioclient_mock, "start")[0]) == {"cabinTemperature": 22}
+
+    number = next(s.entity_id for s in hass.states.async_all() if s.entity_id.endswith("remote_start_temperature"))
+    await hass.services.async_call("number", "set_value", {"entity_id": number, "value": 75}, blocking=True)
+    assert _body(_cmds(aioclient_mock, "start")[1]) == {"cabinTemperature": 23.5}
+
+
+async def test_other_vehicles_start_without_a_body(hass, aioclient_mock) -> None:
+    mock_gm(aioclient_mock)
+    await _set_up(hass)
+    assert _attrs(hass)["sends_cabin_temperature"] is False
+    await hass.services.async_call(DOMAIN, "remote_start", {"minutes": 10}, blocking=True)
+    assert _body(_cmds(aioclient_mock, "start")[0]) == {}
+    assert not [s for s in hass.states.async_all() if s.entity_id.endswith("remote_start_temperature")]

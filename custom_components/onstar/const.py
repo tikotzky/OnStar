@@ -11,6 +11,7 @@ CONF_BRAND = "brand"
 CONF_SCAN_INTERVAL = "scan_interval"
 CONF_RUN_MINUTES_PER_START = "run_minutes_per_start"
 CONF_ALLOW_EXTENSION = "allow_extension"
+CONF_SEND_TEMPERATURE = "send_cabin_temperature"
 
 CONF_LIVE_INTERVAL = "live_interval"
 CONF_PARKED_INTERVAL = "parked_interval"
@@ -36,6 +37,17 @@ IGNITION_POLL_SECONDS = 10
 EXTEND_LOCKOUT_SECONDS = 30
 EXTENSION_NOT_SUPPORTED = "NOT_SUPPORTED"
 MAX_RUN_MINUTES = 180
+
+# Whether a start carries a cabin temperature: the app sends one to vehicles
+# entitled to cabin preconditioning. "auto" follows the vehicle details.
+SEND_TEMPERATURE_AUTO = "auto"
+SEND_TEMPERATURE_ALWAYS = "always"
+SEND_TEMPERATURE_NEVER = "never"
+SEND_TEMPERATURE_CHOICES = [SEND_TEMPERATURE_AUTO, SEND_TEMPERATURE_ALWAYS, SEND_TEMPERATURE_NEVER]
+# The app's own limits and default for the cabin temperature, in Fahrenheit.
+MIN_CABIN_F = 60
+MAX_CABIN_F = 90
+DEFAULT_CABIN_F = 72
 
 SERVICE_REMOTE_START = "remote_start"
 SERVICE_CANCEL_REMOTE_START = "cancel_remote_start"
