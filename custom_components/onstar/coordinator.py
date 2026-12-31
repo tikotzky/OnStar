@@ -24,7 +24,10 @@ from .api import (
     OnStarRateLimited,
     cabin_temperature_entitled,
     command_completion_time,
+    command_error,
     command_payload,
+    INVALID_VEHICLE_STATE,
+    OnStarCommandFailed,
     remote_start_features,
 )
 from .const import (
@@ -327,7 +330,18 @@ class RemoteStartManager:
 
     async def async_cancel(self) -> None:
         self._clear_timers()
-        await self._send(self.client.cancel_start, "Cancel remote start")
+        try:
+            await self._send(self.client.cancel_start, "Cancel remote start")
+        except HomeAssistantError as err:
+            cause = err.__cause__
+            reply = cause.data if isinstance(cause, OnStarCommandFailed) else None
+            if command_error(reply).get("code") == INVALID_VEHICLE_STATE:
+                # The car is being driven or otherwise out of a remote start, so the run is over.
+                error = self.last_error
+                self._stopped()
+                self.last_error = error
+                self._notify()
+            raise
         self._stopped()
 
     async def _async_extend(self, _now: datetime) -> None:

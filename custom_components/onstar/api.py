@@ -600,7 +600,7 @@ class OnStarClient:
                 return data if isinstance(data, dict) else {}
             if status in FAILURE:
                 _LOGGER.warning("OnStar %s: GM reported %s after %d polls", name, status, polls)
-                raise OnStarCommandFailed("Vehicle reported the command failed", None, data)
+                raise OnStarCommandFailed(_failure_reason(data), None, data)
             if status is None and not polls:
                 # A first reply with no status at all: nothing to wait on.
                 _LOGGER.warning("OnStar %s: GM's reply had no status; result is unconfirmed", name)
@@ -751,6 +751,27 @@ def command_completion_time(data: Any) -> datetime | None:
         return None
     src = data.get("commandResponse") if isinstance(data.get("commandResponse"), dict) else data
     return _parse_time(src.get("completionTime"))
+
+
+INVALID_VEHICLE_STATE = "ONS-211"
+
+
+def command_error(data: Any) -> dict[str, Any]:
+    """GM's error object from a failed command reply."""
+    if not isinstance(data, dict):
+        return {}
+    src = data.get("commandResponse") if isinstance(data.get("commandResponse"), dict) else data
+    error = src.get("error")
+    return error if isinstance(error, dict) else {}
+
+
+def _failure_reason(data: Any) -> str:
+    error = command_error(data)
+    reason = error.get("internalDescription") or error.get("description")
+    if not reason:
+        return "Vehicle reported the command failed"
+    code = error.get("code")
+    return f"Vehicle refused the command: {reason}" + (f" ({code})" if code else "")
 
 
 def command_payload(data: Any) -> dict[str, Any]:

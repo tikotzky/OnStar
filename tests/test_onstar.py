@@ -11,6 +11,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, parse_qsl, urlparse
 
 import pytest
+from homeassistant.exceptions import HomeAssistantError
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from homeassistant import config_entries
@@ -589,3 +590,17 @@ async def test_start_reply_shows_what_the_car_reported(hass, aioclient_mock) -> 
     assert _attrs(hass)["cabin_temperature_at_start_c"] == 12.5
     await hass.services.async_call(DOMAIN, "cancel_remote_start", {}, blocking=True)
     assert _attrs(hass)["cabin_preconditioning"] is None
+
+
+async def test_cancel_refused_because_the_car_is_driven_ends_the_run(hass, aioclient_mock) -> None:
+    mock_gm(aioclient_mock)
+    await _set_up(hass)
+    await hass.services.async_call(DOMAIN, "remote_start", {}, blocking=True)
+    assert _attrs(hass)["running"] is True
+    aioclient_mock._mocks = [m for m in aioclient_mock._mocks if "status/1" not in str(m._url)]
+    error = {"code": "ONS-211", "internalDescription": "The Vehicle is not in Park or Neutral state"}
+    aioclient_mock.get(f"{S}/veh/cmd/v3/status/1", json={"requestId": "1", "status": "FAILURE", "error": error})
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(DOMAIN, "cancel_remote_start", {}, blocking=True)
+    assert _attrs(hass)["running"] is False
+    assert "not in Park" in _attrs(hass)["last_error"]
