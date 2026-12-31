@@ -401,9 +401,20 @@ class OnStarAuth:
 
 
 # --- API -------------------------------------------------------------------
-IN_PROGRESS = {"inprogress", "in_progress", "pending", "submitted", "queued"}
+# The app's own lists (v1: unknown, canceled, failed, failure, initiated, inProgress,
+# success; v3: PENDING, IN_PROGRESS, SUCCESS, PARTIAL_SUCCESS, CANCELLED, FAILURE).
+# Anything that is not a success or a failure is polled again.
 SUCCESS = {"success", "completed", "complete"}
-FAILURE = {"failure", "failed", "error"}
+FAILURE = {"failure", "failed", "error", "canceled", "cancelled"}
+
+# The app waits up to 180 s for start and cancelStart, 150 s for other commands.
+START_POLL_TIMEOUT = 180
+# Sent with a start that extends or resets a running timer, and with cancelStart.
+START_REQUEST_BODY = {"startRequest": {"delay": 0}}
+IGNITION_QUERY = (
+    'query ign_state{{vehicle(vin:"{vin}",auth:AUTHZ,region:NA)'
+    "{{vehicleStatus{{commonElements{{IGN_CYL{{value cts}}}}}}}}}}"
+)
 
 # v3 name -> legacy v1 name
 V1_NAMES = {
@@ -434,6 +445,7 @@ class OnStarClient:
         self.vin = vin.upper()
         self.poll_interval = poll_interval
         self.poll_timeout = poll_timeout
+        self._start_timeout = START_POLL_TIMEOUT
         self._cmd_version: str | None = None  # "v3" or "v1", learned per session
         self._last_fix: LocationFix | None = None
 
@@ -547,47 +559,85 @@ class OnStarClient:
         return data
 
     # ---- commands --------------------------------------------------------
-    async def command(self, name: str, v3_body: Any = None, v1_body: Any = None) -> dict[str, Any]:
+    async def command(
+        self,
+        name: str,
+        v3_body: Any = None,
+        v1_body: Any = None,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
         """Send a command (v3 first, v1 fallback) and wait for it to finish."""
         v1_body = v1_body if v1_body is not None else v3_body
         v3_url = f"{SERVICE_URL}/veh/cmd/v3/{name}/{self.vin}"
         v1_url = f"{SERVICE_URL}/api/v1/account/vehicles/{self.vin}/commands/{V1_NAMES.get(name, name)}"
+        timeout = self.poll_timeout if timeout is None else timeout
 
         if self._cmd_version == "v1":
-            return await self._run(v1_url, v1_body)
+            return await self._run(name, v1_url, v1_body, timeout)
         try:
-            result = await self._run(v3_url, v3_body)
+            result = await self._run(name, v3_url, v3_body, timeout)
             self._cmd_version = "v3"
             return result
         except OnStarApiError as err:
             if err.status != 400 or isinstance(err, OnStarCommandFailed):
                 raise
             _LOGGER.debug("v3 %s returned 400, trying legacy v1 API", name)
-            result = await self._run(v1_url, v1_body)
+            result = await self._run(name, v1_url, v1_body, timeout)
             self._cmd_version = "v1"
             return result
 
-    async def _run(self, url: str, body: Any) -> dict[str, Any]:
+    async def _run(self, name: str, url: str, body: Any, timeout: float) -> dict[str, Any]:
         data = await self._request("POST", url, body, COMMAND_HEADERS)
-        deadline = time.monotonic() + self.poll_timeout
+        deadline = time.monotonic() + timeout
+        polls = 0
         while True:
             status, poll_url, ctype = _command_status(data)
-            if status is None or status in SUCCESS:
+            if status in SUCCESS:
+                _LOGGER.info("OnStar %s: GM reported %s after %d polls", name, status, polls)
                 return data if isinstance(data, dict) else {}
             if status in FAILURE:
+                _LOGGER.warning("OnStar %s: GM reported %s after %d polls", name, status, polls)
                 raise OnStarCommandFailed("Vehicle reported the command failed", None, data)
-            if not poll_url or ctype == "connect":
-                return data
+            if status is None and not polls:
+                # A first reply with no status at all: nothing to wait on.
+                _LOGGER.warning("OnStar %s: GM's reply had no status; result is unconfirmed", name)
+                return data if isinstance(data, dict) else {}
+            if (status is not None and not poll_url) or ctype == "connect":
+                _LOGGER.warning(
+                    "OnStar %s: GM said %s with nothing to poll; result is unconfirmed", name, status
+                )
+                return data if isinstance(data, dict) else {}
             if time.monotonic() > deadline:
                 raise OnStarCommandFailed("Timed out waiting for the vehicle", None, data)
             await asyncio.sleep(self.poll_interval)
-            data = await self._request("GET", poll_url, extra_headers=COMMAND_HEADERS)
+            # An empty poll reply means still in progress, as in the app.
+            reply = await self._request("GET", poll_url or url, extra_headers=COMMAND_HEADERS)
+            polls += 1
+            if isinstance(reply, dict) and _command_status(reply)[0]:
+                data = reply
 
-    async def start(self) -> dict[str, Any]:
-        return await self.command("start")
+    async def start(self, extend: bool = False) -> dict[str, Any]:
+        """Remote start. extend=True is the app's extend/reset of a running timer."""
+        return await self.command(
+            "start", START_REQUEST_BODY if extend else None, timeout=self._start_timeout
+        )
 
     async def cancel_start(self) -> dict[str, Any]:
-        return await self.command("cancelStart")
+        return await self.command("cancelStart", START_REQUEST_BODY, timeout=self._start_timeout)
+
+    async def ignition(self) -> tuple[str | None, datetime | None]:
+        """The ignition state GM last heard from the car, and when it changed."""
+        data = await self._request(
+            "POST",
+            f"{SERVICE_URL}/veh/datadelivery/digitaltwin/gql/v1/graphql",
+            {"query": IGNITION_QUERY.format(vin=self.vin)},
+            {"Content-Type": "application/json; charset=utf-8"},
+        )
+        try:
+            element = data["data"]["vehicle"]["vehicleStatus"]["commonElements"]["IGN_CYL"]
+            return element.get("value"), _parse_time(element.get("cts"))
+        except (KeyError, TypeError, AttributeError):
+            return None, None
 
     async def lock(self) -> dict[str, Any]:
         return await self.command("lock", {"lockDoorRequest": {"delay": 0}})
@@ -671,3 +721,44 @@ def _command_status(data: Any) -> tuple[str | None, str | None, str | None]:
         src.get("url"),
         src.get("type"),
     )
+
+
+def command_completion_time(data: Any) -> datetime | None:
+    """When GM says a command finished on the car."""
+    if not isinstance(data, dict):
+        return None
+    src = data.get("commandResponse") if isinstance(data.get("commandResponse"), dict) else data
+    return _parse_time(src.get("completionTime"))
+
+
+def remote_start_features(details: Any) -> tuple[float | None, str | None]:
+    """(run minutes per start, extension type) from the vehicle details, as the app reads them.
+
+    The app takes vehicleMetaData.features.remoteStart.remoteStartTimer (minutes)
+    and .extensionType (EXTEND, CONTINUE or NOT_SUPPORTED).
+    """
+    found = _find_key(details, "remoteStart")
+    if not isinstance(found, dict):
+        return None, None
+    try:
+        timer = float(found.get("remoteStartTimer"))
+    except (TypeError, ValueError):
+        timer = None
+    kind = found.get("extensionType")
+    return (timer if timer and timer > 0 else None), (str(kind) if kind else None)
+
+
+def _find_key(data: Any, key: str, depth: int = 0) -> Any:
+    if depth > 6:
+        return None
+    if isinstance(data, dict):
+        if isinstance(data.get(key), dict):
+            return data[key]
+        for value in data.values():
+            if (hit := _find_key(value, key, depth + 1)) is not None:
+                return hit
+    elif isinstance(data, list):
+        for value in data:
+            if (hit := _find_key(value, key, depth + 1)) is not None:
+                return hit
+    return None

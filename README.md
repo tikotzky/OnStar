@@ -38,7 +38,7 @@ From then on the integration renews its tokens itself. If GM ever ends the sessi
 | Doors lock | Lock and unlock. *Assumed state:* GM doesn't report the actual lock status, so this shows the last command sent. |
 | Remote start / Stop remote start | Uses the **Remote start run time** number. |
 | Remote start run time | Slider (config entity). |
-| Remote start ends | Timestamp of the current run (`running`, `extended`, `max_minutes` and `last_error` attributes). |
+| Remote start ends | Timestamp of the current run (`running`, `extended`, `max_minutes`, `minutes_per_start`, `extension_type`, `ignition` and `last_error` attributes). |
 | Honk and flash / Flash lights / Stop horn and lights | |
 | Lock trunk / Unlock trunk | Disabled by default. Enable them if your vehicle supports it. |
 | Refresh data / Refresh location | Diagnostic buttons. |
@@ -47,13 +47,15 @@ Buttons only appear for commands your vehicle lists as supported. If GM doesn't 
 
 ## Adjustable remote start run time
 
-GM's remote start command has no duration setting. The vehicle runs for a fixed cycle (usually 10 minutes) and allows one extra start before the key has to be used. This integration works around that:
+GM's remote start command has no duration setting. The vehicle runs for a fixed cycle and allows one extension before the key has to be used. The cycle length is read from GM's vehicle details, the same figure GM's app shows (`minutes_per_start` on the **Remote start ends** sensor). This integration works around the missing setting:
 
 - **Shorter than one cycle:** it starts the car, then sends *cancel start* at the time you chose.
 - **Longer than one cycle:** it sends a second start 90 seconds before the first cycle ends. It then cancels at your time, or lets the car shut itself off at the limit.
 - **Maximum** ≈ 2 × cycle − 1.5 minutes (18.5 minutes for a 10-minute vehicle). Longer requests are capped.
 
-Set your vehicle's cycle length under **Configure** (most cars are 10 minutes, some newer ones are 15 or 20). You can also turn off the extension there.
+If GM reports no cycle length for your vehicle, set it under **Configure** (most cars are 10 minutes, some newer ones are 15 or 20). You can also turn off the extension there.
+
+While a run is on, the integration reads the car's ignition state every 10 seconds, as GM's app does, and ends the run in Home Assistant when the car reports it has stopped. The `ignition` attribute shows the last reading.
 
 Commands go through GM's cloud, so the stop can land 10–60 seconds off from your chosen time. If Home Assistant restarts mid-run, the pending stop is lost, and the car shuts off at the end of its normal cycle.
 
@@ -75,7 +77,7 @@ If you have more than one OnStar vehicle, add `config_entry_id`.
 
 - **Update interval** (default 30 min, minimum 10) for diagnostics. GM rate-limits, and polling too often can get commands throttled.
 - **Location interval while driving** (default 15 s) and **while parked** (default 60 s). The car streams its position to GM while it is driving; these read GM's copy and don't contact the car. After errors or a 429 the integration waits longer by itself.
-- **Engine run time per remote start**: your vehicle's cycle length.
+- **Run time per remote start**: your vehicle's cycle length, used only if GM does not report it.
 - **Allow a second start to extend the run time**
 
 ## Troubleshooting

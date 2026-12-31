@@ -63,14 +63,14 @@
         "title": "OnStar options",
         "data": {
           "scan_interval": "Update interval",
-          "run_minutes_per_start": "Engine run time per remote start (set by the vehicle)",
+          "run_minutes_per_start": "Run time per remote start, if GM does not report it",
           "allow_extension": "Allow a second start to extend the run time",
           "live_interval": "Location interval while driving",
           "parked_interval": "Location interval while parked"
         },
         "data_description": {
           "scan_interval": "How often to read diagnostics. GM rate-limits; 30 minutes or more is safest.",
-          "run_minutes_per_start": "Most GM vehicles run 10 minutes per remote start; some newer ones run 15 or 20. Check your owner's manual.",
+          "run_minutes_per_start": "Used only when GM does not report this vehicle's own run time per remote start. Most GM vehicles run 10 minutes; some newer ones run 15 or 20.",
           "allow_extension": "GM vehicles allow one extra remote start before the key must be used. Turn this off to keep runs to a single cycle.",
           "live_interval": "How often to read the position GM already has while the car is driving. This doesn't contact the car.",
           "parked_interval": "How often to check whether the car has started driving."

@@ -11,11 +11,20 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import LocationFix, OnStarAuthError, OnStarClient, OnStarError, OnStarRateLimited
+from .api import (
+    START_POLL_TIMEOUT,
+    LocationFix,
+    OnStarAuthError,
+    OnStarClient,
+    OnStarError,
+    OnStarRateLimited,
+    command_completion_time,
+    remote_start_features,
+)
 from .const import (
     CONF_ALLOW_EXTENSION,
     CONF_LIVE_INTERVAL,
@@ -29,6 +38,9 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     EXTEND_LEAD_SECONDS,
+    EXTEND_LOCKOUT_SECONDS,
+    EXTENSION_NOT_SUPPORTED,
+    IGNITION_POLL_SECONDS,
     MAX_LOCATION_BACKOFF,
     MAX_LOCATION_FAILURES,
 )
@@ -143,32 +155,53 @@ class OnStarLocationCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
 
 class RemoteStartManager:
-    """Gives remote start an adjustable run time.
+    """Remote start with an adjustable run time, tracked the way GM's app does.
 
-    GM's API has no duration parameter, so:
+    The car runs for a fixed time per start that GM reports in the vehicle
+    details (remoteStartTimer); no command carries a duration. So:
       * shorter than one cycle -> start, then send cancelStart at the requested time
-      * longer than one cycle  -> start, send a second start shortly before the first
-        cycle ends (GM allows one extension), then cancel at the requested time
+      * longer than one cycle  -> start, then extend once shortly before the first
+        cycle ends (a second start with the app's startRequest body), then cancel
+        at the requested time
+
+    The end time counts from the completion time GM returns for the command.
+    While a run is on, the car's ignition state is read every 10 seconds, as in
+    the app, so a run that ends early or is taken over by a driver is noticed.
     """
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: OnStarClient) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        client: OnStarClient,
+        details: dict[str, Any] | None = None,
+    ) -> None:
         self.hass = hass
         self.entry = entry
         self.client = client
+        self.vehicle_minutes, self.extension_type = remote_start_features(details)
+        self.started_at: datetime | None = None
         self.ends_at: datetime | None = None
         self.extended = False
         self.last_error: str | None = None
+        self.ignition: str | None = None
+        self.ignition_changed: datetime | None = None
         self.run_minutes: float | None = None  # set by the run-time number entity
         self._unsubs: list[CALLBACK_TYPE] = []
         self._listeners: list[Callable[[], None]] = []
 
     # ---- config ----------------------------------------------------------
     @property
-    def per_start_minutes(self) -> int:
-        return int(self.entry.options.get(CONF_RUN_MINUTES_PER_START, DEFAULT_RUN_MINUTES_PER_START))
+    def per_start_minutes(self) -> float:
+        """Minutes the car runs per start: GM's figure for this car, else the option."""
+        if self.vehicle_minutes:
+            return self.vehicle_minutes
+        return float(self.entry.options.get(CONF_RUN_MINUTES_PER_START, DEFAULT_RUN_MINUTES_PER_START))
 
     @property
     def allow_extension(self) -> bool:
+        if self.extension_type == EXTENSION_NOT_SUPPORTED:
+            return False
         return bool(self.entry.options.get(CONF_ALLOW_EXTENSION, DEFAULT_ALLOW_EXTENSION))
 
     @property
@@ -204,6 +237,13 @@ class RemoteStartManager:
         self._unsubs.clear()
 
     @callback
+    def _stopped(self) -> None:
+        self._clear_timers()
+        self.started_at = None
+        self.ends_at = None
+        self._notify()
+
+    @callback
     def async_shutdown(self) -> None:
         self._clear_timers()
 
@@ -217,67 +257,96 @@ class RemoteStartManager:
                 "Requested %s min remote start; capping to %.1f min (vehicle limit)", minutes, capped
             )
         self._clear_timers()
-        await self._send(self.client.start, "Remote start")
+        reply = await self._send(self.client.start, "Remote start")
 
         per = self.per_start_minutes
         now = dt_util.utcnow()
         self.extended = False
-        self.ends_at = now + timedelta(minutes=capped)
+        self.started_at = command_completion_time(reply) or now
+        if abs((self.started_at - now).total_seconds()) > START_POLL_TIMEOUT:
+            self.started_at = now  # a completion time that far off is not this command's
+        self.ends_at = self.started_at + timedelta(minutes=capped)
 
-        extend_at = per * 60 - EXTEND_LEAD_SECONDS
-        if capped * 60 > per * 60:
-            self._unsubs.append(async_call_later(self.hass, extend_at, self._async_extend))
+        extend_in = max(per * 60 - EXTEND_LEAD_SECONDS, EXTEND_LOCKOUT_SECONDS)
+        if capped > per:
+            self._unsubs.append(async_call_later(self.hass, extend_in, self._async_extend))
         if capped < per or (capped > per and capped < self.max_minutes):
             self._unsubs.append(async_call_later(self.hass, capped * 60, self._async_timed_cancel))
         else:
             # Let the car shut itself off; just clear our state afterwards.
             self._unsubs.append(async_call_later(self.hass, capped * 60, self._async_expired))
+        self._unsubs.append(
+            async_track_time_interval(
+                self.hass, self._async_check_ignition, timedelta(seconds=IGNITION_POLL_SECONDS)
+            )
+        )
         self._notify()
 
     async def async_cancel(self) -> None:
         self._clear_timers()
         await self._send(self.client.cancel_start, "Cancel remote start")
-        self.ends_at = None
-        self._notify()
+        self._stopped()
 
     async def _async_extend(self, _now: datetime) -> None:
         try:
-            await self.client.start()
+            await self.client.start(extend=True)
             self.extended = True
         except OnStarError as err:
             self.last_error = f"Extension failed: {err}"
             _LOGGER.error("OnStar remote start extension failed: %s", err)
-            # The first cycle will end on its own; reflect that.
+            # The first cycle ends on its own; reflect that and stop the timed cancel.
+            ends = (self.started_at or dt_util.utcnow()) + timedelta(minutes=self.per_start_minutes)
+            wait = max((ends - dt_util.utcnow()).total_seconds(), 1)
             self._clear_timers()
-            self.ends_at = dt_util.utcnow() + timedelta(seconds=EXTEND_LEAD_SECONDS)
+            self.ends_at = ends
+            self._unsubs.append(async_call_later(self.hass, wait, self._async_expired))
             self._unsubs.append(
-                async_call_later(self.hass, EXTEND_LEAD_SECONDS, self._async_expired)
+                async_track_time_interval(
+                    self.hass, self._async_check_ignition, timedelta(seconds=IGNITION_POLL_SECONDS)
+                )
             )
         self._notify()
 
     async def _async_timed_cancel(self, _now: datetime) -> None:
-        self._unsubs.clear()
         try:
             await self.client.cancel_start()
         except OnStarError as err:
             self.last_error = f"Timed shutoff failed: {err}"
             _LOGGER.error("OnStar timed remote start shutoff failed: %s", err)
-        self.ends_at = None
-        self._notify()
+        self._stopped()
 
     @callback
     def _async_expired(self, _now: datetime) -> None:
-        self._unsubs.clear()
-        self.ends_at = None
-        self._notify()
+        self._stopped()
 
-    async def _send(self, fn: Callable, label: str) -> None:
+    async def _async_check_ignition(self, _now: datetime) -> None:
+        """Read the car's ignition state; the app ends its countdown from this."""
         try:
-            await fn()
+            value, changed = await self.client.ignition()
+        except OnStarError as err:
+            _LOGGER.debug("OnStar ignition check failed: %s", err)
+            return
+        if value is None or self.started_at is None:
+            return
+        if (value, changed) != (self.ignition, self.ignition_changed):
+            _LOGGER.info("OnStar ignition during remote start: %s (since %s)", value, changed)
+        self.ignition, self.ignition_changed = value, changed
+        # As in the app: ON means a driver took over; OFF reported after the start means it ended.
+        ended = value == "ON" or (value == "OFF" and changed is not None and changed > self.started_at)
+        if ended:
+            self._stopped()
+        else:
+            self._notify()
+
+    async def _send(self, fn: Callable, label: str) -> Any:
+        try:
+            reply = await fn()
             self.last_error = None
+            return reply
         except OnStarAuthError as err:
             self.entry.async_start_reauth(self.hass)
             raise HomeAssistantError(f"{label} failed: sign-in expired") from err
         except OnStarError as err:
             self.last_error = f"{label} failed: {err}"
+            self._notify()
             raise HomeAssistantError(self.last_error) from err

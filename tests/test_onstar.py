@@ -72,6 +72,11 @@ LOC = {"telemetry": {"data": {"position": {"lat": "28.5", "lng": "-81.4"}, "velo
 S = api.SERVICE_URL
 
 
+def _ignition(value: str, changed: str) -> dict:
+    element = {"value": value, "cts": changed}
+    return {"data": {"vehicle": {"vehicleStatus": {"commonElements": {"IGN_CYL": element}}}}}
+
+
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
     yield
@@ -96,7 +101,8 @@ def mock_gm(aioclient_mock, extra=None):
     aioclient_mock.get(re.compile(r".*/vehicle-details/v1/.*"), json=DETAILS)
     aioclient_mock.get(re.compile(r".*/garage-assets/.*"), json={"vehicles": [{"vin": VIN, "year": 2023, "make": "Chevrolet", "model": "Silverado"}]})
     aioclient_mock.get(re.compile(r".*/healthstatus/.*"), json=DIAG)
-    aioclient_mock.get(re.compile(r".*/digitaltwin/.*"), json=LOC)
+    aioclient_mock.get(re.compile(r".*/digitaltwin/v1/vehicles/.*"), json=LOC)
+    aioclient_mock.post(re.compile(r".*/digitaltwin/gql/.*"), json=_ignition("OFF", "2025-12-31T00:00:00Z"))
     aioclient_mock.post(re.compile(r".*/veh/cmd/v3/.*"), json={"requestId": "1", "requestTime": "2026-01-01T00:00:00Z", "status": "IN_PROGRESS", "url": f"{S}/veh/cmd/v3/status/1"})
     aioclient_mock.get(f"{S}/veh/cmd/v3/status/1", json={"requestId": "1", "requestTime": "2026-01-01T00:00:00Z", "status": "SUCCESS", "url": f"{S}/veh/cmd/v3/status/1"})
 
@@ -421,3 +427,78 @@ def test_parse_time(value) -> None:
 
 def test_parse_time_rejects_junk() -> None:
     assert api._parse_time(None) is None and api._parse_time("soon") is None
+
+
+def _body(call) -> dict:
+    return json.loads(call[2]) if isinstance(call[2], str) else call[2]
+
+
+def _attrs(hass) -> dict:
+    return next(s for s in hass.states.async_all() if s.entity_id.endswith("remote_start_ends")).attributes
+
+
+async def _advance(hass, freezer, seconds: int, step: int = 10) -> None:
+    for _ in range(0, seconds, step):
+        freezer.tick(timedelta(seconds=step))
+        async_fire_time_changed(hass, dt_util.utcnow())
+        await hass.async_block_till_done()
+
+
+def test_remote_start_features() -> None:
+    details = {"vehicleMetaData": {"features": {"remoteStart": {"remoteStartTimer": 60, "extensionType": "CONTINUE"}}}}
+    assert api.remote_start_features(details) == (60.0, "CONTINUE")
+    assert api.remote_start_features({"data": [details]}) == (60.0, "CONTINUE")
+    assert api.remote_start_features(DETAILS) == (None, None)
+
+
+async def test_extend_and_cancel_send_the_apps_body(hass, aioclient_mock, freezer) -> None:
+    mock_gm(aioclient_mock)
+    await _set_up(hass)
+    await hass.services.async_call(DOMAIN, "remote_start", {"minutes": 15}, blocking=True)
+    await _advance(hass, freezer, 16 * 60, 30)
+    first, second = _cmds(aioclient_mock, "start")
+    assert _body(first) == {}
+    assert _body(second) == {"startRequest": {"delay": 0}}
+    assert _body(_cmds(aioclient_mock, "cancelStart")[0]) == {"startRequest": {"delay": 0}}
+
+
+async def test_run_time_comes_from_the_vehicle(hass, aioclient_mock, freezer) -> None:
+    mock_gm(aioclient_mock)
+    features = {"features": {"remoteStart": {"remoteStartTimer": 60, "extensionType": "NOT_SUPPORTED"}}}
+    aioclient_mock._mocks = [m for m in aioclient_mock._mocks if "vehicle-details" not in str(m._url)]
+    aioclient_mock.get(re.compile(r".*/vehicle-details/v1/.*"), json={**DETAILS, "vehicleMetaData": features})
+    await _set_up(hass)
+    assert _attrs(hass)["minutes_per_start"] == 60
+    assert _attrs(hass)["max_minutes"] == 60
+
+    await hass.services.async_call(DOMAIN, "remote_start", {"minutes": 90}, blocking=True)
+    await _advance(hass, freezer, 20 * 60, 60)
+    assert _attrs(hass)["running"] is True
+    assert len(_cmds(aioclient_mock, "start")) == 1
+    assert not _cmds(aioclient_mock, "cancelStart")
+
+
+async def test_ignition_off_ends_the_run(hass, aioclient_mock, freezer) -> None:
+    mock_gm(aioclient_mock)
+    await _set_up(hass)
+    await hass.services.async_call(DOMAIN, "remote_start", {"minutes": 10}, blocking=True)
+    await _advance(hass, freezer, 30)
+    assert _attrs(hass)["running"] is True
+    assert _attrs(hass)["ignition"] == "OFF"
+
+    aioclient_mock._mocks = [m for m in aioclient_mock._mocks if "gql" not in str(m._url)]
+    later = (dt_util.utcnow() + timedelta(seconds=5)).isoformat()
+    aioclient_mock.post(re.compile(r".*/digitaltwin/gql/.*"), json=_ignition("OFF", later))
+    await _advance(hass, freezer, 20)
+    assert _attrs(hass)["running"] is False
+
+
+async def test_failed_command_is_an_error(hass, aioclient_mock) -> None:
+    mock_gm(aioclient_mock)
+    aioclient_mock._mocks = [m for m in aioclient_mock._mocks if "/status/1" not in str(m._url)]
+    aioclient_mock.get(f"{S}/veh/cmd/v3/status/1", json={"requestId": "1", "status": "FAILURE"})
+    await _set_up(hass)
+    with pytest.raises(Exception, match="command failed"):
+        await hass.services.async_call(DOMAIN, "remote_start", {"minutes": 10}, blocking=True)
+    assert _attrs(hass)["running"] is False
+    assert "command failed" in _attrs(hass)["last_error"]

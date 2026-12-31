@@ -204,5 +204,10 @@ class RemoteStartEndsSensor(SensorEntity):
             "running": self._mgr.is_running,
             "extended": self._mgr.extended,
             "max_minutes": round(self._mgr.max_minutes, 1),
+            "minutes_per_start": self._mgr.per_start_minutes,
+            "minutes_per_start_source": "vehicle" if self._mgr.vehicle_minutes else "option",
+            "extension_type": self._mgr.extension_type,
+            "ignition": self._mgr.ignition,
+            "ignition_changed": self._mgr.ignition_changed,
             "last_error": self._mgr.last_error,
         }

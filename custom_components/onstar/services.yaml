@@ -9,7 +9,7 @@ remote_start:
       selector:
         number:
           min: 1
-          max: 40
+          max: 180
           step: 1
           unit_of_measurement: min
 cancel_remote_start:

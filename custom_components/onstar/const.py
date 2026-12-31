@@ -23,11 +23,19 @@ DEFAULT_PARKED_INTERVAL = 60
 MIN_LOCATION_INTERVAL = 5
 MAX_LOCATION_BACKOFF = 30 * 60
 MAX_LOCATION_FAILURES = 5
+# Used only when GM's vehicle details give no remote start timer.
 DEFAULT_RUN_MINUTES_PER_START = 10  # most GM vehicles; some newer ones are 15 or 20
 DEFAULT_ALLOW_EXTENSION = True
 
 # Send the second ("extend") start this many seconds before the first one ends.
 EXTEND_LEAD_SECONDS = 90
+
+# After a start the app reads the car's ignition state every 10 seconds.
+IGNITION_POLL_SECONDS = 10
+# The app refuses to extend or reset the timer in the first 30 seconds of a run.
+EXTEND_LOCKOUT_SECONDS = 30
+EXTENSION_NOT_SUPPORTED = "NOT_SUPPORTED"
+MAX_RUN_MINUTES = 180
 
 SERVICE_REMOTE_START = "remote_start"
 SERVICE_CANCEL_REMOTE_START = "cancel_remote_start"

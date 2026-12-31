@@ -17,6 +17,7 @@ from .api import DEFAULT_BRAND, PROFILES, OnStarAuth, OnStarAuthError, OnStarCli
 from .const import (
     ATTR_CONFIG_ENTRY_ID,
     ATTR_MINUTES,
+    MAX_RUN_MINUTES,
     CONF_BRAND,
     CONF_DEVICE_ID,
     CONF_GM_TOKEN,
@@ -93,7 +94,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         schema=vol.Schema(
             {
                 vol.Optional(ATTR_CONFIG_ENTRY_ID): cv.string,
-                vol.Optional(ATTR_MINUTES): vol.All(vol.Coerce(float), vol.Range(min=1, max=40)),
+                vol.Optional(ATTR_MINUTES): vol.All(
+                    vol.Coerce(float), vol.Range(min=1, max=MAX_RUN_MINUTES)
+                ),
             }
         ),
     )
@@ -142,7 +145,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: OnStarConfigEntry) -> bo
         client=client,
         coordinator=coordinator,
         location=location,
-        remote_start=RemoteStartManager(hass, entry, client),
+        remote_start=RemoteStartManager(hass, entry, client, details),
         details=details,
         commands=_command_names(details),
         options_snapshot=dict(entry.options),
