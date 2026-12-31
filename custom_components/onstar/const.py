@@ -53,3 +53,10 @@ SERVICE_REMOTE_START = "remote_start"
 SERVICE_CANCEL_REMOTE_START = "cancel_remote_start"
 ATTR_MINUTES = "minutes"
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"
+
+# Asking the car to report whether a remote start is on, so one started from
+# GM's app or the key fob shows up too. 0 turns the idle checks off.
+CONF_CAR_CHECK_MINUTES = "car_check_minutes"
+DEFAULT_CAR_CHECK_MINUTES = 15
+RUN_CHECK_SECONDS = 120
+PROBE_WAIT_SECONDS = 30

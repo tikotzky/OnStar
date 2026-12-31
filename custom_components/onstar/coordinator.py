@@ -32,6 +32,10 @@ from .api import (
 )
 from .const import (
     CONF_ALLOW_EXTENSION,
+    CONF_CAR_CHECK_MINUTES,
+    DEFAULT_CAR_CHECK_MINUTES,
+    PROBE_WAIT_SECONDS,
+    RUN_CHECK_SECONDS,
     CONF_LIVE_INTERVAL,
     CONF_PARKED_INTERVAL,
     CONF_RUN_MINUTES_PER_START,
@@ -201,6 +205,11 @@ class RemoteStartManager:
         self.cabin_celsius: float | None = None
         self.ignition: str | None = None
         self.ignition_changed: datetime | None = None
+        # What the car itself last reported, read after asking it to report in.
+        self.car: dict[str, tuple[Any, datetime | None]] = {}
+        self.car_checked: datetime | None = None
+        self.started_elsewhere = False
+        self._check_unsubs: list[CALLBACK_TYPE] = []
         self._unsubs: list[CALLBACK_TYPE] = []
         self._listeners: list[Callable[[], None]] = []
 
@@ -263,9 +272,76 @@ class RemoteStartManager:
             unsub()
         self._unsubs.clear()
 
+    # ---- asking the car ----------------------------------------------------
+    @callback
+    def async_start_checks(self) -> None:
+        """Ask the car now and then whether a remote start is on."""
+        minutes = float(self.entry.options.get(CONF_CAR_CHECK_MINUTES, DEFAULT_CAR_CHECK_MINUTES))
+        if minutes > 0:
+            self._check_unsubs.append(
+                async_track_time_interval(self.hass, self.async_check_car, timedelta(minutes=minutes))
+            )
+
+    async def async_check_car(self, _now: datetime | None = None) -> None:
+        """Ask the car to report in, then read what it said."""
+        asked = dt_util.utcnow()
+        try:
+            await self.client.car_state(probe=True)
+        except OnStarError as err:
+            _LOGGER.debug("OnStar car check failed: %s", err)
+            return
+
+        async def _read(_later: datetime) -> None:
+            await self._async_read_car(asked)
+
+        self._check_unsubs.append(async_call_later(self.hass, PROBE_WAIT_SECONDS, _read))
+
+    @property
+    def car_reports_running(self) -> bool | None:
+        """Whether the car last said a remote start is on; None if it has not said."""
+        remote = self.car.get("REMOTE_START_STATUS", (None, None))[0]
+        cabin = self.car.get("CABIN_PRECONDITIONING_REQUEST", (None, None))[0]
+        if remote is None and cabin is None:
+            return None
+        return str(remote).upper() == "TRUE" or str(cabin).upper() == "ACTIVE"
+
+    async def _async_read_car(self, asked: datetime) -> None:
+        try:
+            state = await self.client.car_state()
+        except OnStarError as err:
+            _LOGGER.debug("OnStar car read failed: %s", err)
+            return
+        reported = [when for _value, when in state.values() if when]
+        if not reported or max(reported) < asked - timedelta(seconds=PROBE_WAIT_SECONDS):
+            return  # the car did not answer this time; keep what we had
+        if state != self.car:
+            _LOGGER.info("OnStar car state: %s", {k: v[0] for k, v in state.items()})
+        self.car = state
+        self.car_checked = max(reported)
+        running = self.car_reports_running
+        now = dt_util.utcnow()
+        if running and not self.is_running:
+            # Started from GM's app, the key fob or the car's own schedule.
+            self._clear_timers()
+            self.started_elsewhere = True
+            self.started_at = now
+            self.ends_at = now + timedelta(minutes=self.per_start_minutes)
+            self._watch_run(self.per_start_minutes * 60)
+        elif running is False and self.is_running and self.started_at and self.started_at < asked:
+            self._stopped()
+            return
+        self._notify()
+
+    def _watch_run(self, seconds: float) -> None:
+        self._unsubs.append(async_call_later(self.hass, seconds, self._async_expired))
+        self._unsubs.append(
+            async_track_time_interval(self.hass, self.async_check_car, timedelta(seconds=RUN_CHECK_SECONDS))
+        )
+
     @callback
     def _stopped(self) -> None:
         self._clear_timers()
+        self.started_elsewhere = False
         self.started_at = None
         self.ends_at = None
         self.preconditioning = None
@@ -275,6 +351,9 @@ class RemoteStartManager:
     @callback
     def async_shutdown(self) -> None:
         self._clear_timers()
+        for unsub in self._check_unsubs:
+            unsub()
+        self._check_unsubs.clear()
 
     # ---- actions ---------------------------------------------------------
     async def async_start(self, minutes: float) -> None:
@@ -310,6 +389,10 @@ class RemoteStartManager:
                 self.hass, self._async_check_ignition, timedelta(seconds=IGNITION_POLL_SECONDS)
             )
         )
+        self._unsubs.append(
+            async_track_time_interval(self.hass, self.async_check_car, timedelta(seconds=RUN_CHECK_SECONDS))
+        )
+        self.started_elsewhere = False
         self._notify()
 
     def _read_car_report(self, reply: Any) -> None:

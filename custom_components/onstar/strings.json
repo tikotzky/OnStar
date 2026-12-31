@@ -67,7 +67,8 @@
           "allow_extension": "Allow a second start to extend the run time",
           "live_interval": "Location interval while driving",
           "parked_interval": "Location interval while parked",
-          "send_cabin_temperature": "Send a cabin temperature with remote start"
+          "send_cabin_temperature": "Send a cabin temperature with remote start",
+          "car_check_minutes": "Ask the car whether a remote start is on"
         },
         "data_description": {
           "scan_interval": "How often to read diagnostics. GM rate-limits; 30 minutes or more is safest.",
@@ -75,7 +76,8 @@
           "allow_extension": "GM vehicles allow one extra remote start before the key must be used. Turn this off to keep runs to a single cycle.",
           "live_interval": "How often to read the position GM already has while the car is driving. This doesn't contact the car.",
           "parked_interval": "How often to check whether the car has started driving.",
-          "send_cabin_temperature": "GM's app sends the temperature to vehicles with cabin preconditioning (most EVs). Automatic follows what GM reports for this vehicle."
+          "send_cabin_temperature": "GM's app sends the temperature to vehicles with cabin preconditioning (most EVs). Automatic follows what GM reports for this vehicle.",
+          "car_check_minutes": "How often to ask the car to report in, so a remote start from GM's app or the key fob shows here too. This contacts the car each time. During a run it is asked every 2 minutes. 0 turns the idle checks off."
         }
       }
     }

@@ -416,6 +416,14 @@ IGNITION_QUERY = (
     "{{vehicleStatus{{commonElements{{IGN_CYL{{value cts}}}}}}}}}}"
 )
 
+CAR_STATE_QUERY = (
+    'query car_state{{vehicle(vin:"{vin}",auth:AUTHZ,region:NA){{vehicleStatus{{'
+    "diagnostics{{REMOTE_START_STATUS{{value cts}} CABIN_PRECONDITIONING_REQUEST{{value cts}}"
+    " ESTIMATED_CABIN_TEMPERATURE{{value cts}} SYSTEM_POWER_MODE{{value cts}}}}"
+    " ev{{CABIN_PRECOND_REQUEST{{value cts}} IGNITION_STATE{{value cts}}}}{probe}}}}}}}"
+)
+LIVE_PROBE = " liveProbe{requestId requestTime completionTime status}"
+
 # v3 name -> legacy v1 name
 V1_NAMES = {
     "lock": "lockDoor",
@@ -651,6 +659,24 @@ class OnStarClient:
             return element.get("value"), _parse_time(element.get("cts"))
         except (KeyError, TypeError, AttributeError):
             return None, None
+
+    async def car_state(self, probe: bool = False) -> dict[str, tuple[Any, datetime | None]]:
+        """What GM last heard from the car: {element: (value, when)}.
+
+        With probe, GM also asks the car to report in; the fresh values are
+        there on a later read, usually within half a minute.
+        """
+        data = await self.graphql(CAR_STATE_QUERY.format(vin=self.vin, probe=LIVE_PROBE if probe else ""))
+        state: dict[str, tuple[Any, datetime | None]] = {}
+        try:
+            groups = data["data"]["vehicle"]["vehicleStatus"]
+        except (KeyError, TypeError):
+            return state
+        for group in ("diagnostics", "ev"):
+            for name, element in (groups.get(group) or {}).items():
+                if isinstance(element, dict):
+                    state[name] = (element.get("value"), _parse_time(element.get("cts")))
+        return state
 
     async def graphql(self, query: str) -> Any:
         """Run a read-only query against GM's vehicle state service."""

@@ -45,6 +45,10 @@ From then on the integration renews its tokens itself. If GM ever ends the sessi
 
 Buttons only appear for commands your vehicle lists as supported. If GM doesn't return a command list, all of them appear.
 
+## Remote start status comes from the car
+
+Every 15 minutes (an option; 0 turns it off), and every 2 minutes during a run, the integration asks the car to report in and reads its remote start and cabin preconditioning state. A start made from GM's app, the key fob or the car's own schedule therefore shows on the **Remote start ends** sensor (`started_elsewhere`), and a run that ends early clears. Each check contacts the car.
+
 ## Adjustable remote start run time
 
 GM's remote start command has no duration setting. The vehicle runs for a fixed cycle and allows one extension before the key has to be used. The cycle length is read from GM's vehicle details, the same figure GM's app shows (`minutes_per_start` on the **Remote start ends** sensor). This integration works around the missing setting:

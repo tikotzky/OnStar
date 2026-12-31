@@ -46,6 +46,8 @@ from .api import (
 )
 from .const import (
     CONF_ALLOW_EXTENSION,
+    CONF_CAR_CHECK_MINUTES,
+    DEFAULT_CAR_CHECK_MINUTES,
     CONF_BRAND,
     CONF_DEVICE_ID,
     CONF_GM_TOKEN,
@@ -281,6 +283,7 @@ class OnStarOptionsFlow(OptionsFlow):
                     CONF_RUN_MINUTES_PER_START: int(user_input[CONF_RUN_MINUTES_PER_START]),
                     CONF_ALLOW_EXTENSION: user_input[CONF_ALLOW_EXTENSION],
                     CONF_SEND_TEMPERATURE: user_input[CONF_SEND_TEMPERATURE],
+                    CONF_CAR_CHECK_MINUTES: int(user_input[CONF_CAR_CHECK_MINUTES]),
                 }
             )
         opts = self.config_entry.options
@@ -333,6 +336,15 @@ class OnStarOptionsFlow(OptionsFlow):
                             options=SEND_TEMPERATURE_CHOICES,
                             translation_key=CONF_SEND_TEMPERATURE,
                             mode=SelectSelectorMode.DROPDOWN,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_CAR_CHECK_MINUTES,
+                        default=opts.get(CONF_CAR_CHECK_MINUTES, DEFAULT_CAR_CHECK_MINUTES),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0, max=720, step=1, unit_of_measurement="min",
+                            mode=NumberSelectorMode.BOX,
                         )
                     ),
                 }

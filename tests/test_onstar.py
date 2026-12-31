@@ -604,3 +604,34 @@ async def test_cancel_refused_because_the_car_is_driven_ends_the_run(hass, aiocl
         await hass.services.async_call(DOMAIN, "cancel_remote_start", {}, blocking=True)
     assert _attrs(hass)["running"] is False
     assert "not in Park" in _attrs(hass)["last_error"]
+
+
+def _car(remote: str, cabin: str) -> dict:
+    when = "2099-01-01T00:00:00Z"
+    diagnostics = {
+        "REMOTE_START_STATUS": {"value": remote, "cts": when},
+        "CABIN_PRECONDITIONING_REQUEST": {"value": cabin, "cts": when},
+    }
+    return {"data": {"vehicle": {"vehicleStatus": {"diagnostics": diagnostics, "ev": {}}}}}
+
+
+def _car_says(aioclient_mock, remote: str, cabin: str) -> None:
+    aioclient_mock._mocks = [m for m in aioclient_mock._mocks if "digitaltwin/gql" not in str(m._url)]
+    aioclient_mock.post(re.compile(r".*/digitaltwin/gql/.*"), json=_car(remote, cabin))
+
+
+async def test_a_start_made_elsewhere_shows_and_clears(hass, aioclient_mock, freezer) -> None:
+    mock_gm(aioclient_mock)
+    await _set_up(hass)
+    assert _attrs(hass)["running"] is False
+
+    _car_says(aioclient_mock, "TRUE", "ACTIVE")
+    await _advance(hass, freezer, 16 * 60, 30)
+    assert _attrs(hass)["running"] is True
+    assert _attrs(hass)["started_elsewhere"] is True
+    assert not _cmds(aioclient_mock, "start")
+
+    _car_says(aioclient_mock, "FALSE", "INACTIVE")
+    await _advance(hass, freezer, 3 * 60, 30)
+    assert _attrs(hass)["running"] is False
+    assert not _cmds(aioclient_mock, "cancelStart")
