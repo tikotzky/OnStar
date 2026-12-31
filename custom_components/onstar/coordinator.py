@@ -209,6 +209,7 @@ class RemoteStartManager:
         self.car: dict[str, tuple[Any, datetime | None]] = {}
         self.car_checked: datetime | None = None
         self.started_elsewhere = False
+        self._stopped_at: datetime | None = None
         self._check_unsubs: list[CALLBACK_TYPE] = []
         self._unsubs: list[CALLBACK_TYPE] = []
         self._listeners: list[Callable[[], None]] = []
@@ -311,6 +312,8 @@ class RemoteStartManager:
         except OnStarError as err:
             _LOGGER.debug("OnStar car read failed: %s", err)
             return
+        if self._stopped_at and asked < self._stopped_at:
+            return  # asked before the run was stopped
         reported = [when for _value, when in state.values() if when]
         if not reported or max(reported) < asked - timedelta(seconds=PROBE_WAIT_SECONDS):
             return  # the car did not answer this time; keep what we had
@@ -342,6 +345,10 @@ class RemoteStartManager:
     def _stopped(self) -> None:
         self._clear_timers()
         self.started_elsewhere = False
+        # What the car said before this is out of date; ask it again.
+        self.car = {}
+        self._stopped_at = dt_util.utcnow()
+        self.hass.async_create_task(self.async_check_car())
         self.started_at = None
         self.ends_at = None
         self.preconditioning = None
